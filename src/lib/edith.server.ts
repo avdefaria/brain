@@ -115,6 +115,14 @@ const createTaskParamsSchema = z.object({
   // intencional (ver projeto-brain-integracao-sofia): alguém da equipe tria
   // depois. Só atribui de cara se a Edith mandar um nome explícito.
   assignee_name: z.string().trim().min(1).nullable().optional(),
+  // Prazo opcional, só a data (AAAA-MM-DD). Gravado como meia-noite UTC.
+  deadline: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "deadline deve ser AAAA-MM-DD.")
+    .refine((v) => !Number.isNaN(Date.parse(`${v}T00:00:00Z`)), "deadline inválido.")
+    .nullable()
+    .optional(),
 });
 
 const updateTaskParamsSchema = z.object({
@@ -398,6 +406,7 @@ async function handleCreateTask(
       // Sem assignee_name explícito, nasce sem responsável de propósito
       // (ver comentário do schema acima) — nunca tenta adivinhar.
       p_assignee_name: p.assignee_name ?? null,
+      p_deadline: p.deadline ?? null,
     }),
   });
 
