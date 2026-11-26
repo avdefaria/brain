@@ -147,6 +147,13 @@ describe("buildPerformanceReport", () => {
     expect(r.accounts[0].account_name).toBe("Loja Três");
     expect(r.accounts[0].detail.topProducts.length).toBeGreaterThan(0);
   });
+
+  test("detalhe de várias contas é recusado (resposta enorme)", () => {
+    const r = buildPerformanceReport(accounts, "by_account", { include_detail: true }, now);
+    expect(r.accounts.every((a: any) => a.detail === undefined)).toBe(true);
+    expect(r.detail_note).toContain("account_name");
+    expect(JSON.stringify(r).length).toBeLessThan(8000);
+  });
 });
 
 describe("list_records", () => {
@@ -166,5 +173,6 @@ describe("list_records", () => {
   });
   test("sem tabela não consulta nada", () => {
     expect(buildListRecordsQuery({})).toBeNull();
+    expect(buildListRecordsQuery({ table: "tasks" })).toContain("limit=30");
   });
 });

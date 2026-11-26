@@ -1035,8 +1035,13 @@ export function buildPerformanceReport(
       acos: Math.round(r.perf.acos * 10_000) / 10_000,
       tacos: Math.round(r.perf.tacos * 10_000) / 10_000,
       attention: r.perf.attention,
-      ...(filters.include_detail ? { detail: mockAccountDetail(r.account_id, day, month) } : {}),
+      // Detalhe (produtos, Ads por produto, série diária) é pesado: só para UMA conta
+      // por vez, senão a resposta passa de 60 mil caracteres e gasta a cota da Edith.
+      ...(filters.include_detail && rows.length === 1 ? { detail: mockAccountDetail(r.account_id, day, month) } : {}),
     })),
+    ...(filters.include_detail && rows.length !== 1
+      ? { detail_note: "include_detail só funciona para uma conta por vez: informe account_name (ou client_name com uma única conta)." }
+      : {}),
   };
 }
 
@@ -1082,6 +1087,8 @@ const TEST_DATA_TABLES = new Set<string>([
   "payables", "receivables", "project_deliveries", "revenue_categories", "expense_categories",
 ]);
 
+// Padrão baixo de propósito: respostas grandes gastam a cota da Edith. Ela pede mais se precisar.
+const DEFAULT_LIST_LIMIT = 30;
 const COLUMN_RE = /^[a-z_][a-z0-9_]*$/;
 
 const listRecordsParamsSchema = z.object({
@@ -1094,7 +1101,7 @@ const listRecordsParamsSchema = z.object({
 
 export function buildListRecordsQuery(p: z.infer<typeof listRecordsParamsSchema>): string | null {
   if (!p.table) return null;
-  const parts = ["select=*", `limit=${p.limit ?? 100}`];
+  const parts = ["select=*", `limit=${p.limit ?? DEFAULT_LIST_LIMIT}`];
   if (p.order_by) parts.push(`order=${p.order_by}.${p.descending ? "desc" : "asc"}`);
   for (const [col, value] of Object.entries(p.filters ?? {})) {
     if (!COLUMN_RE.test(col)) throw new Error(`Coluna inválida no filtro: ${col}`);
@@ -1135,7 +1142,7 @@ async function handleListRecords(
       return json({ error: message }, res.status === 400 ? 422 : 502);
     }
     const rows: unknown[] = await res.json();
-    return json({ table: p.table, count: rows.length, limit: p.limit ?? 100, records: rows }, 200);
+    return json({ table: p.table, count: rows.length, limit: p.limit ?? DEFAULT_LIST_LIMIT, records: rows }, 200);
   };
 
   return TEST_DATA_TABLES.has(p.table) ? await markTestData(run()) : await run();
