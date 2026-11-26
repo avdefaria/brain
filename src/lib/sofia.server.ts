@@ -19,6 +19,15 @@ const sofiaTaskSchema = z.object({
   // é criada mesmo assim (sem travar a solicitação do cliente) e os admins
   // são notificados dentro do Brain pra alguém assumir.
   assignee_name: z.string().trim().min(1).nullable().optional(),
+  // Prazo opcional, só a data (AAAA-MM-DD). Gravado como meia-noite UTC,
+  // igual ao seletor de data do Brain.
+  deadline: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "deadline deve ser AAAA-MM-DD.")
+    .refine((v) => !Number.isNaN(Date.parse(`${v}T00:00:00Z`)), "deadline inválido.")
+    .nullable()
+    .optional(),
 });
 
 function timingSafeEqual(a: string, b: string): boolean {
@@ -98,6 +107,7 @@ export async function handleSofiaCreateTask(request: Request): Promise<Response>
         p_title: parsed.data.title,
         p_description: parsed.data.description ?? null,
         p_assignee_name: parsed.data.assignee_name ?? null,
+        p_deadline: parsed.data.deadline ?? null,
       }),
     });
   } catch (err) {
