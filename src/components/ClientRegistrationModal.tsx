@@ -199,7 +199,13 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
         end_date_expected: initialData.end_date_expected || "",
         scope_details: initialData.scope_details || "",
         extra_comments: initialData.extra_comments || "",
-        sales_channels: initialData.sales_channels || initialData.client_sales_channels?.map((csc: any) => csc.sales_channels?.name).filter(Boolean) || [],
+        // A tabela de ligação (client_sales_channels) é a fonte de verdade. A coluna
+        // antiga clients.sales_channels vem como [] (que é "verdadeiro") e não pode
+        // ganhar da tabela de ligação — senão o canal some ao reabrir e é apagado ao salvar.
+        sales_channels: (() => {
+          const fromJunction: string[] = initialData.client_sales_channels?.map((csc: any) => csc.sales_channels?.name).filter(Boolean) || [];
+          return fromJunction.length > 0 ? fromJunction : (initialData.sales_channels || []);
+        })(),
         health_score: initialData.health_score ?? 100,
         lead_id: initialData.lead_id || (initialData.id ? null : initialData.lead_id) || null,
         monthly_value: initialData.monthly_value || initialData.contracts?.[0]?.monthly_value || 0,
@@ -293,6 +299,7 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
         city: data.city,
         corporate_email: data.corporate_email,
         contact_whatsapp: data.contact_whatsapp,
+        contact_email: data.contact_email || null,
         niche_id: cleanUuid(data.niche_id),
         start_date: data.start_date,
         end_date_expected: data.end_date_expected || null,
@@ -513,7 +520,7 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
 
             // Contrato é por conta, não por cliente — assim, duas contas do
             // mesmo cliente (mesmo CNPJ) não disputam/sobrescrevem o mesmo contrato.
-            const { data: existingContracts, error: findContractError } = await supabase.from('contracts').select('id, renewal_date').eq('account_id', accountId).limit(1);
+            const { data: existingContracts, error: findContractError } = await supabase.from('contracts').select('id, renewal_date, mrr_months, start_date').eq('account_id', accountId).limit(1);
 
             let contractId;
             if (findContractError) {
@@ -523,7 +530,13 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
               contractId = (existingContracts[0] as any).id;
               // Não sobrescreve renewal_date se já existe um valor — pode já ter
               // avançado por renovação automática, não é pra "resetar" ao editar.
-              if ((existingContracts[0] as any).renewal_date) {
+              // Exceção: se o prazo (meses) ou a data de início mudaram, a renovação
+              // antiga deixou de valer e é recalculada.
+              const prev = existingContracts[0] as any;
+              const sameTerm =
+                (prev.mrr_months ?? null) === (contractData.mrr_months ?? null) &&
+                String(prev.start_date || '').slice(0, 10) === String(contractData.start_date || '').slice(0, 10);
+              if (prev.renewal_date && sameTerm) {
                 delete contractData.renewal_date;
               }
               const { error: updateContractError } = await supabase.from('contracts').update(contractData as any).eq('id', contractId);

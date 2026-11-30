@@ -63,7 +63,7 @@ export const getClientsWithChannels = createServerFn({ method: "GET" })
         *,
         niches:niche_id(id, name),
         squads(name),
-        contracts(id, type, monthly_value, total_value, start_date, renewal_date, status, created_at),
+        contracts(id, type, monthly_value, total_value, start_date, renewal_date, status, created_at, mrr_months, payment_method),
         receivables(id, amount, status, due_date),
         accounts(
           id,
