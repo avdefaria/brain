@@ -2,7 +2,12 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
-import { handleSofiaCreateTask, SOFIA_CREATE_TASK_PATH } from "./lib/sofia.server";
+import {
+  handleSofiaCreateTask,
+  handleSofiaLookupTasks,
+  SOFIA_CREATE_TASK_PATH,
+  SOFIA_LOOKUP_TASKS_PATH,
+} from "./lib/sofia.server";
 import { handleEdithAction, EDITH_ACTIONS_PATH } from "./lib/edith.server";
 
 type ServerEntry = {
@@ -52,6 +57,9 @@ export default {
       const url = new URL(request.url);
       if (url.pathname === SOFIA_CREATE_TASK_PATH) {
         return await handleSofiaCreateTask(request);
+      }
+      if (url.pathname === SOFIA_LOOKUP_TASKS_PATH) {
+        return await handleSofiaLookupTasks(request);
       }
       if (url.pathname === EDITH_ACTIONS_PATH) {
         return await handleEdithAction(request);

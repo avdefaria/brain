@@ -127,3 +127,117 @@ export async function handleSofiaCreateTask(request: Request): Promise<Response>
   const taskId = await rpcResponse.json();
   return json({ task_id: taskId }, 200);
 }
+
+
+// ---------------------------------------------------------------------------
+// Consulta (somente leitura) de tarefas, pra Sofia conferir o que já tratou
+// antes de confirmar qualquer coisa. Mesma SOFIA_API_KEY (só dá "criar" e
+// "consultar tarefa"). O escopo por grupo é aplicado pelo plugin da Sofia
+// (manda task_ids só do grupo de origem); aqui o filtro é genérico.
+// ---------------------------------------------------------------------------
+export const SOFIA_LOOKUP_TASKS_PATH = "/api/sofia/lookup-tasks";
+
+const sofiaLookupSchema = z.object({
+  task_id: z.string().uuid().optional(),
+  task_ids: z.array(z.string().uuid()).max(200).optional(),
+  sku: z.string().trim().min(1).max(100).optional(),
+  client_name: z.string().trim().min(1).max(200).optional(),
+  query: z.string().trim().min(1).max(100).optional(),
+  limit: z.number().int().min(1).max(25).optional(),
+});
+
+// Valores vão pra query do PostgREST: tira os caracteres que mudariam o filtro.
+function pgValue(v: string): string {
+  return v.replace(/[*,()%\\"&#+]/g, "").trim();
+}
+
+export async function handleSofiaLookupTasks(request: Request): Promise<Response> {
+  if (request.method !== "POST") return json({ error: "Method not allowed." }, 405);
+
+  const expectedKey = process.env["SOFIA_API_KEY"];
+  if (!expectedKey) {
+    console.error("[sofia] SOFIA_API_KEY não configurada no ambiente.");
+    return json({ error: "Integração não configurada." }, 500);
+  }
+  const authHeader = request.headers.get("authorization") ?? "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
+  if (!token || !timingSafeEqual(token, expectedKey)) {
+    return json({ error: "Não autorizado." }, 401);
+  }
+  if (isRateLimited("sofia", 60, 60_000)) {
+    return json({ error: "Muitas requisições. Tente novamente em instantes." }, 429);
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return json({ error: "JSON inválido." }, 400);
+  }
+  const parsed = sofiaLookupSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return json({ error: "Dados inválidos.", details: parsed.error.flatten() }, 400);
+  }
+  const p = parsed.data;
+  if (!p.task_id && !p.task_ids && !p.sku && !p.client_name && !p.query) {
+    return json({ error: "Informe ao menos um filtro: task_id, sku, client_name ou query." }, 400);
+  }
+  if (p.task_ids && p.task_ids.length === 0) {
+    return json({ tasks: [] }, 200);
+  }
+
+  const supabaseUrl = process.env["SUPABASE_URL"];
+  const serviceRoleKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];
+  if (!supabaseUrl || !serviceRoleKey) {
+    console.error("[sofia] SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY não configuradas no ambiente.");
+    return json({ error: "Integração não configurada." }, 500);
+  }
+
+  const filters: string[] = [];
+  let clientsEmbed = "clients(name)";
+  if (p.task_id) filters.push(`id=eq.${p.task_id}`);
+  if (p.task_ids) filters.push(`id=in.(${p.task_ids.join(",")})`);
+  if (p.sku) filters.push(`sku_reference=ilike.*${encodeURIComponent(pgValue(p.sku))}*`);
+  if (p.client_name) {
+    clientsEmbed = "clients!inner(name)";
+    filters.push(`clients.name=ilike.${encodeURIComponent(pgValue(p.client_name))}`);
+  }
+  if (p.query) {
+    const q = encodeURIComponent(pgValue(p.query));
+    filters.push(`or=(sku_reference.ilike.*${q}*,title.ilike.*${q}*,description.ilike.*${q}*)`);
+  }
+  const select =
+    `id,title,description,stage,priority,deadline,sku_reference,created_at,${clientsEmbed},accounts(account_name),task_assignees(profiles(full_name))`;
+  const path = `/tasks?select=${select}&${filters.join("&")}&order=created_at.desc&limit=${p.limit ?? 10}`;
+
+  let res: Response;
+  try {
+    res = await fetch(`${supabaseUrl}/rest/v1${path}`, {
+      headers: { apikey: serviceRoleKey, "content-type": "application/json" },
+    });
+  } catch (err) {
+    console.error("[sofia] Falha de rede ao consultar o Supabase:", err);
+    return json({ error: "Erro ao conectar ao banco." }, 502);
+  }
+  if (!res.ok) {
+    console.error("[sofia] lookup-tasks falhou:", res.status, await res.text().catch(() => ""));
+    return json({ error: "Erro ao consultar tarefas." }, 502);
+  }
+  const rows: any[] = await res.json();
+  const tasks = rows.map((t) => ({
+    id: t.id,
+    title: t.title,
+    description: typeof t.description === "string" ? t.description.slice(0, 500) : null,
+    stage: t.stage,
+    priority: t.priority,
+    deadline: t.deadline,
+    sku_reference: t.sku_reference,
+    created_at: t.created_at,
+    client_name: t.clients?.name ?? null,
+    account_name: t.accounts?.account_name ?? null,
+    assignee_names: Array.isArray(t.task_assignees)
+      ? t.task_assignees.map((a: any) => a.profiles?.full_name).filter(Boolean)
+      : [],
+  }));
+  return json({ tasks }, 200);
+}
