@@ -298,7 +298,7 @@ function RecebimentosPage() {
     setLoadingAdjustContracts(true);
     supabase
       .from('contracts')
-      .select('id, client_id, monthly_value, type, status, client:client_id(id, name)')
+      .select('id, client_id, monthly_value, type, status, client:client_id(id, name, legal_name), account:account_id(id, account_name)')
       .eq('type', 'recurring')
       .eq('status', 'active')
       .then(({ data, error }: any) => {
@@ -872,7 +872,12 @@ function RecebimentosPage() {
                 <SelectContent>
                   {((adjustContracts as any[]) || []).map((c: any) => (
                     <SelectItem key={c.id} value={c.id}>
-                      {(c.client as any)?.name || c.client_id}
+                      {(c.account as any)?.account_name || (c.client as any)?.name || c.client_id}
+                      {c.monthly_value != null ? ` — ${formatCurrency(Number(c.monthly_value))}` : ""}
+                      {((c.client as any)?.legal_name || (c.client as any)?.name) &&
+                      ((c.client as any)?.legal_name || (c.client as any)?.name) !== ((c.account as any)?.account_name || (c.client as any)?.name)
+                        ? ` (${(c.client as any)?.legal_name || (c.client as any)?.name})`
+                        : ""}
                     </SelectItem>
                   ))}
                 </SelectContent>
