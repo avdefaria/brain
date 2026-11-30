@@ -386,9 +386,13 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
             sales_channel_id: channelId
           }));
 
+          // upsert que ignora o que já existe: ao criar uma conta nova num cliente
+          // que já tem esse CNPJ, o canal (ex.: Shopee) normalmente já está vinculado
+          // ao cliente, e o insert puro quebrava com "duplicate key" (chave é
+          // cliente + canal), impedindo o cadastro da segunda conta.
           const { error: junctionError } = await supabase
             .from('client_sales_channels')
-            .insert(junctionData);
+            .upsert(junctionData, { onConflict: 'client_id,sales_channel_id', ignoreDuplicates: true });
 
           if (junctionError) {
             console.error("Error inserting channel relationships:", junctionError);
