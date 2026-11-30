@@ -59,6 +59,8 @@ function DeliveriesPage() {
   const [typeFilter, setTypeFilter] = useState("all");
   const [squadFilter, setSquadFilter] = useState("all");
   const [scopeFilter, setScopeFilter] = useState("all");
+  // Por padrão só aparecem os clientes ativos; os inativos ficam atrás deste filtro.
+  const [statusFilter, setStatusFilter] = useState<"active" | "inactive" | "all">("active");
 
   const fetchAccountDeliveries = useServerFn(getDeliveriesByAccount);
   const fetchTypeDeliveries = useServerFn(getDeliverablesProgress);
@@ -84,9 +86,15 @@ function DeliveriesPage() {
       const matchesSearch = acc.name.toLowerCase().includes(searchTerm.toLowerCase()) || acc.clientName?.toLowerCase().includes(searchTerm.toLowerCase());
       const matchesSquad = squadFilter === "all" || acc.squads.some((s: any) => s.id === squadFilter);
       const matchesScope = scopeFilter === "all" || (scopeFilter === "internal" ? acc.isInternal : !acc.isInternal);
-      return matchesSearch && matchesSquad && matchesScope;
+      // Demanda interna não tem cliente, então não entra na separação ativo/inativo.
+      // Cliente em aviso prévio ainda está sendo atendido, então conta como ativo.
+      const isActiveClient = acc.clientStatus
+        ? ["ativo", "onboarding", "em_aviso"].includes(acc.clientStatus)
+        : acc.status === "active";
+      const matchesStatus = acc.isInternal || statusFilter === "all" || (statusFilter === "active" ? isActiveClient : !isActiveClient);
+      return matchesSearch && matchesSquad && matchesScope && matchesStatus;
     });
-  }, [accountData, searchTerm, squadFilter, scopeFilter]);
+  }, [accountData, searchTerm, squadFilter, scopeFilter, statusFilter]);
 
   // Visão "Por Tipo de Trabalho" filtrada por conta se necessário
   const filteredTypes = useMemo(() => {
@@ -158,6 +166,17 @@ function DeliveriesPage() {
             <SelectItem value="all">Interno e Externo</SelectItem>
             <SelectItem value="external">Externo</SelectItem>
             <SelectItem value="internal">Interno</SelectItem>
+          </SelectContent>
+        </Select>
+
+        <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as "active" | "inactive" | "all")}>
+          <SelectTrigger className="w-[150px] border-[var(--line-1)] bg-[var(--surface-2)]">
+            <SelectValue placeholder="Status" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="active">Só ativos</SelectItem>
+            <SelectItem value="inactive">Inativos</SelectItem>
+            <SelectItem value="all">Ativos e inativos</SelectItem>
           </SelectContent>
         </Select>
 

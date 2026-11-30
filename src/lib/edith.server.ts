@@ -947,6 +947,7 @@ const performanceParamsSchema = z
     client_name: z.string().trim().min(1).optional(),
     account_name: z.string().trim().min(1).optional(),
     include_detail: z.boolean().optional(),
+    include_inactive: z.boolean().optional(),
     period: z.enum(["today", "7d", "30d", "custom"]).optional(),
     start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -959,8 +960,11 @@ export type PerfAccountRow = {
   id: string;
   account_name: string | null;
   status: string | null;
-  clients: { name: string | null } | null;
+  clients: { name: string | null; status?: string | null } | null;
 };
+
+// Cliente em aviso prévio ainda é atendido, então conta como ativo. Sem status = ativo.
+const isActiveClientStatus = (s: string | null | undefined) => !s || ["ativo", "onboarding", "em_aviso"].includes(s);
 
 export type PerfData = {
   daily: Record<string, DailyIn[]>;
@@ -982,6 +986,7 @@ export function buildRealPerformanceReport(
     client_name?: string | undefined;
     account_name?: string | undefined;
     include_detail?: boolean | undefined;
+    include_inactive?: boolean | undefined;
     period?: "today" | "7d" | "30d" | "custom" | undefined;
     start_date?: string | undefined;
     end_date?: string | undefined;
@@ -991,6 +996,7 @@ export function buildRealPerformanceReport(
   const custom = preset === "custom" && filters.start_date && filters.end_date ? { start: filters.start_date, end: filters.end_date } : null;
 
   const selected = accounts
+    .filter((a) => filters.include_inactive || isActiveClientStatus(a.clients?.status))
     .map((a) => ({
       account_id: a.id,
       account_name: a.account_name ?? a.clients?.name ?? "Sem nome",
@@ -1142,13 +1148,14 @@ async function handlePerformance(
   if (!parsed.success) {
     return json({ error: "Parâmetros inválidos.", details: parsed.error.flatten() }, 400);
   }
-  const res = await postgrest(supabaseUrl, serviceRoleKey, "/accounts?select=id,account_name,status,clients(name)&order=account_name");
+  const res = await postgrest(supabaseUrl, serviceRoleKey, "/accounts?select=id,account_name,status,clients(name,status)&order=account_name");
   if (!res.ok) return json({ error: "Erro ao consultar contas." }, 502);
   const accounts: PerfAccountRow[] = await res.json();
 
   const f = parsed.data;
   const wanted = accounts.filter(
     (a) =>
+      (f.include_inactive || isActiveClientStatus(a.clients?.status)) &&
       (!f.client_name || (a.clients?.name ?? "").toLowerCase() === f.client_name.toLowerCase()) &&
       (!f.account_name || (a.account_name ?? a.clients?.name ?? "").toLowerCase() === f.account_name.toLowerCase()),
   );

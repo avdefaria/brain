@@ -121,6 +121,8 @@ export const getDeliveriesByAccount = createServerFn({ method: "GET" })
         // o ciclo de vida novo (onboarding/ativo/em_aviso/pausado/inativo) — mapeado
         // pro conceito simples ativo/inativo que esse badge usa.
         status: acc.status || (acc.clients?.status && ['ativo', 'onboarding'].includes(acc.clients.status) ? 'active' : acc.clients?.status ? 'inactive' : 'active'),
+        // Status do cliente (ciclo de vida) — a tela de entregas usa para separar ativos de inativos.
+        clientStatus: acc.clients?.status ?? null,
         squads: acc.account_squads?.map((as: any) => as.squads).filter(Boolean) || [],
         contract: acc.contracts?.[0] || null,
         totalTasks: total,

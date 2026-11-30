@@ -158,6 +158,16 @@ describe("buildRealPerformanceReport (dados reais das planilhas)", () => {
     expect(r.accounts[0].ads).toBeNull();
   });
 
+  test("clientes inativos ficam de fora por padrão e voltam com include_inactive", () => {
+    const comInativo = [...accounts, { id: "a4", account_name: "Loja Quatro", status: "inactive", clients: { name: "Cliente C", status: "inativo" } }];
+    const r = buildRealPerformanceReport(comInativo, data, "summary", {});
+    expect(r.summary.accounts_selected).toBe(3);
+    expect(r.accounts_without_data).not.toContain("Loja Quatro");
+    const todos = buildRealPerformanceReport(comInativo, data, "summary", { include_inactive: true });
+    expect(todos.summary.accounts_selected).toBe(4);
+    expect(todos.accounts_without_data).toContain("Loja Quatro");
+  });
+
   test("período à mão exige as duas datas", () => {
     const r = buildRealPerformanceReport(accounts, data, "by_account", { period: "custom", start_date: "2026-10-01", end_date: "2026-10-03" });
     expect(r.accounts[0].sales_paid).toBe(3000);
