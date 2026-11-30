@@ -168,7 +168,7 @@ export const getReceivables = createServerFn({ method: "POST" })
       .select(`
         *,
         client:client_id(id, name),
-        contract:contract_id(id, type)
+        contract:contract_id(id, type, account:account_id(id, account_name))
       `)
       .order('due_date', { ascending: true });
 
@@ -263,7 +263,8 @@ export const getRecurringClients = createServerFn({ method: "GET" })
         start_date,
         status,
         type,
-        client:client_id(id, name, city, state, address, country, health_score)
+        client:client_id(id, name, city, state, address, country, health_score),
+        account:account_id(id, account_name)
       `)
       .eq('type', 'recurring')
       .eq('status', 'active')
@@ -272,14 +273,19 @@ export const getRecurringClients = createServerFn({ method: "GET" })
     if (contractsErr) throw contractsErr;
     if (!contracts || contracts.length === 0) return [];
 
-    const seen = new Set<string>();
-    const uniqueContracts = (contracts as any[]).filter((c: any) => {
-      if (seen.has(c.client_id)) return false;
-      seen.add(c.client_id);
-      return true;
-    });
+    // Uma linha por CONTRATO (= por conta). Antes juntava tudo por cliente, e um
+    // cliente com 2 contas (mesmo CNPJ) mostrava só uma delas.
+    const uniqueContracts = contracts as any[];
+    const firstContractOfClient = new Set<string>();
+    const isFirstOfClient: Record<string, boolean> = {};
+    for (const c of uniqueContracts) {
+      if (!firstContractOfClient.has(c.client_id)) {
+        firstContractOfClient.add(c.client_id);
+        isFirstOfClient[c.id] = true;
+      }
+    }
 
-    const clientIds = uniqueContracts.map((c: any) => c.client_id);
+    const clientIds = [...new Set(uniqueContracts.map((c: any) => c.client_id))];
 
     const { data: receivables, error: recErr } = await supabase
       .from('receivables')
@@ -295,14 +301,16 @@ export const getRecurringClients = createServerFn({ method: "GET" })
     }
 
     return uniqueContracts.map((c: any) => {
-      const clientRecs = byClient[c.client_id] || [];
+      // Parcelas deste contrato; as sem contrato (lançamentos soltos do cliente)
+      // ficam só no primeiro contrato dele, para não contar em dobro.
+      const clientRecs = (byClient[c.client_id] || []).filter((r: any) =>
+        r.contract_id ? r.contract_id === c.id : isFirstOfClient[c.id] === true
+      );
       const ltv = clientRecs
         .filter((r: any) => r.status === 'pago')
         .reduce((sum: number, r: any) => sum + (Number(r.amount) || 0), 0);
 
-      const contractRecs = clientRecs.filter((r: any) =>
-        r.contract_id ? r.contract_id === c.id : true
-      );
+      const contractRecs = clientRecs;
       const paidCount = contractRecs.filter((r: any) => r.status === 'pago').length;
       const mrrMonths = c.mrr_months != null ? Number(c.mrr_months) : null;
       const remainingMonths = mrrMonths != null ? Math.max(0, mrrMonths - paidCount) : null;
@@ -315,8 +323,10 @@ export const getRecurringClients = createServerFn({ method: "GET" })
       });
 
       return {
+        contract_id: c.id,
         client_id: c.client_id,
         client_name: c.client?.name || '—',
+        account_name: c.account?.account_name || null,
         city: c.client?.city || null,
         state: c.client?.state || null,
         address: c.client?.address || null,

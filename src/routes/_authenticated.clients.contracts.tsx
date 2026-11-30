@@ -108,7 +108,12 @@ function ContractsPage() {
                     <TableCell className="font-medium text-[var(--violet-500)]">
                       {contract.contractNumber || contract.id.split("-")[0].toUpperCase()}
                     </TableCell>
-                    <TableCell className="text-[var(--ink-1)]">{contract.clientName}</TableCell>
+                    <TableCell className="text-[var(--ink-1)]">
+                      {contract.accountName || contract.clientName}
+                      {contract.accountName && contract.accountName !== contract.clientName && (
+                        <div className="text-[10px] text-[var(--ink-3)]">Razão social: {contract.clientName}</div>
+                      )}
+                    </TableCell>
                     <TableCell className="text-[var(--ink-3)]">{contract.type === "recurring" ? "Recorrente" : "Avulso"}</TableCell>
                     <TableCell className="font-bold text-[var(--ink-1)] font-jakarta">{money(contract.monthlyValue)}</TableCell>
                     <TableCell className="text-[var(--ink-3)]">{date(contract.startDate)}</TableCell>

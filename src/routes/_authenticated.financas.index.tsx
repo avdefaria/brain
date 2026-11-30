@@ -145,11 +145,11 @@ function FinancesPage() {
   }, [receivables]);
 
   const filteredReceivables = ((receivables as any[]) || []).filter((r) =>
-    (r.client?.name || "").toLowerCase().includes(searchTerm.toLowerCase()),
+    `${r.client?.name || ""} ${r.contract?.account?.account_name || ""}`.toLowerCase().includes(searchTerm.toLowerCase()),
   );
 
   const filteredRecurringClients = ((recurringClients as any[]) || []).filter((c) => {
-    const matchesSearch = (c.client_name || "").toLowerCase().includes(recurringSearch.toLowerCase());
+    const matchesSearch = `${c.client_name || ""} ${c.account_name || ""}`.toLowerCase().includes(recurringSearch.toLowerCase());
     const matchesStatus = recurringPaymentFilter === "all" || c.payment_status === recurringPaymentFilter;
     return matchesSearch && matchesStatus;
   });
@@ -689,8 +689,13 @@ function FinancesPage() {
               </TableHeader>
               <TableBody>
                 {filteredRecurringClients.map((c: any) => (
-                  <TableRow key={c.client_id} className="border-[var(--line-1)] hover:bg-[var(--surface-2)]/50">
-                    <TableCell className="pl-6 font-medium text-[var(--ink-1)]">{c.client_name}</TableCell>
+                  <TableRow key={c.contract_id || c.client_id} className="border-[var(--line-1)] hover:bg-[var(--surface-2)]/50">
+                    <TableCell className="pl-6 font-medium text-[var(--ink-1)]">
+                      {c.account_name || c.client_name}
+                      {c.account_name && c.account_name !== c.client_name && (
+                        <div className="text-[10px] font-normal text-[var(--ink-3)]">Razão social: {c.client_name}</div>
+                      )}
+                    </TableCell>
                     <TableCell className="text-[var(--ink-3)] text-sm">
                       {[c.city, c.state].filter(Boolean).join(" / ") || "—"}
                     </TableCell>
