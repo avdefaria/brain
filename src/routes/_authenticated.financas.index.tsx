@@ -692,8 +692,8 @@ function FinancesPage() {
                   <TableRow key={c.contract_id || c.client_id} className="border-[var(--line-1)] hover:bg-[var(--surface-2)]/50">
                     <TableCell className="pl-6 font-medium text-[var(--ink-1)]">
                       {c.account_name || c.client_name}
-                      {c.account_name && c.account_name !== c.client_name && (
-                        <div className="text-[10px] font-normal text-[var(--ink-3)]">Razão social: {c.client_name}</div>
+                      {(c.legal_name || c.client_name) !== (c.account_name || c.client_name) && (
+                        <div className="text-[10px] font-normal text-[var(--ink-3)]">Razão social: {c.legal_name || c.client_name}</div>
                       )}
                     </TableCell>
                     <TableCell className="text-[var(--ink-3)] text-sm">

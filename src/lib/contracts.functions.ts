@@ -10,7 +10,7 @@ export const getContractsOverview = createServerFn({ method: "GET" })
     const [{ data: contracts, error: contractsError }, { count: churnedCount, error: churnError }] = await Promise.all([
       supabase
         .from("contracts")
-        .select(`*, clients:client_id(id, name, cnpj_cpf, corporate_email), accounts:account_id(id, account_name)`)
+        .select(`*, clients:client_id(id, name, legal_name, cnpj_cpf, corporate_email), accounts:account_id(id, account_name)`)
         .order("created_at", { ascending: false }),
       supabase.from("clients").select("id", { count: "exact", head: true }).eq("status", "inativo"),
     ]);
@@ -44,6 +44,7 @@ export const getContractsOverview = createServerFn({ method: "GET" })
         clientId: c.clients?.id,
         clientName: c.clients?.name || "—",
         accountName: c.accounts?.account_name || null,
+        legalName: c.clients?.legal_name || null,
         clientCnpj: c.clients?.cnpj_cpf,
         clientEmail: c.clients?.corporate_email,
         type: c.type,

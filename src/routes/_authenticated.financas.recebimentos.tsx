@@ -663,8 +663,8 @@ function RecebimentosPage() {
                         </div>
                         <div>
                           <div className="font-bold text-[var(--ink-1)] leading-none mb-1">{r.contract?.account?.account_name || r.client?.name || r.client_name || "—"}</div>
-                          {r.contract?.account?.account_name && r.contract.account.account_name !== r.client?.name && (
-                            <div className="text-[10px] text-[var(--ink-3)] mb-0.5">Razão social: {r.client?.name}</div>
+                          {(r.client?.legal_name || r.client?.name) && (r.client?.legal_name || r.client?.name) !== (r.contract?.account?.account_name || r.client?.name) && (
+                            <div className="text-[10px] text-[var(--ink-3)] mb-0.5">Razão social: {r.client?.legal_name || r.client?.name}</div>
                           )}
                           <div className="text-[10px] text-[var(--ink-3)]">{r.description || r.payment_method || "--"}</div>
                         </div>
@@ -789,8 +789,8 @@ function RecebimentosPage() {
                   <TableRow key={c.contract_id || c.client_id} className="border-[var(--line-1)] hover:bg-[var(--surface-2)]/50">
                     <TableCell className="pl-6 font-medium text-[var(--ink-1)]">
                       {c.account_name || c.client_name}
-                      {c.account_name && c.account_name !== c.client_name && (
-                        <div className="text-[10px] font-normal text-[var(--ink-3)]">Razão social: {c.client_name}</div>
+                      {(c.legal_name || c.client_name) !== (c.account_name || c.client_name) && (
+                        <div className="text-[10px] font-normal text-[var(--ink-3)]">Razão social: {c.legal_name || c.client_name}</div>
                       )}
                     </TableCell>
                     <TableCell className="text-[var(--ink-3)] text-sm">{[c.city, c.state].filter(Boolean).join(" / ") || "—"}</TableCell>

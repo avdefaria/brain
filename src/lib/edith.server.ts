@@ -1276,7 +1276,6 @@ export function buildCreateClientPlan(
 
   let squadId: string | null = null;
   const notes: string[] = [`Cadastrado pela Edith em ${today.split("-").reverse().join("/")}.`];
-  if (p.company && normalizeName(p.company) !== wanted) notes.push(`Empresa: ${p.company}.`);
   if (p.responsible_name) {
     const r = normalizeName(p.responsible_name);
     const squad = lookups.squads.find((s) => normalizeName(s.name) === r);
@@ -1311,6 +1310,7 @@ export function buildCreateClientPlan(
   return {
     client: {
       name: p.name,
+      legal_name: p.company ?? null,
       start_date: startDate,
       status: "onboarding",
       risk_level: "low",

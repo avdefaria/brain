@@ -302,6 +302,7 @@ export type Database = {
           contact_whatsapp: string | null
           corporate_email: string | null
           contact_email: string | null
+          legal_name: string | null
           country: string | null
           created_at: string
           end_date_expected: string | null
@@ -334,6 +335,7 @@ export type Database = {
           contact_whatsapp?: string | null
           corporate_email?: string | null
           contact_email?: string | null
+          legal_name?: string | null
           country?: string | null
           created_at?: string
           end_date_expected?: string | null
@@ -366,6 +368,7 @@ export type Database = {
           contact_whatsapp?: string | null
           corporate_email?: string | null
           contact_email?: string | null
+          legal_name?: string | null
           country?: string | null
           created_at?: string
           end_date_expected?: string | null

@@ -167,7 +167,7 @@ export const getReceivables = createServerFn({ method: "POST" })
       .from('receivables')
       .select(`
         *,
-        client:client_id(id, name),
+        client:client_id(id, name, legal_name),
         contract:contract_id(id, type, account:account_id(id, account_name))
       `)
       .order('due_date', { ascending: true });
@@ -263,7 +263,7 @@ export const getRecurringClients = createServerFn({ method: "GET" })
         start_date,
         status,
         type,
-        client:client_id(id, name, city, state, address, country, health_score),
+        client:client_id(id, name, legal_name, city, state, address, country, health_score),
         account:account_id(id, account_name)
       `)
       .eq('type', 'recurring')
@@ -326,6 +326,7 @@ export const getRecurringClients = createServerFn({ method: "GET" })
         contract_id: c.id,
         client_id: c.client_id,
         client_name: c.client?.name || '—',
+        legal_name: c.client?.legal_name || null,
         account_name: c.account?.account_name || null,
         city: c.client?.city || null,
         state: c.client?.state || null,

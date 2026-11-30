@@ -49,6 +49,7 @@ import { NicheSelector } from "./NicheSelector";
 
 const clientSchema = z.object({
   name: z.string().min(2, "Nome é obrigatório"),
+  legal_name: z.string().optional().or(z.literal("")),
   account_name: z.string().optional().or(z.literal("")),
   cnpj_cpf: z.string().optional().or(z.literal("")),
   address: z.string().optional().or(z.literal("")),
@@ -128,6 +129,7 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
     resolver: zodResolver(clientSchema),
     defaultValues: {
       name: initialData?.name || "",
+      legal_name: initialData?.legal_name || "",
       account_name: initialData?.account_name || initialData?.accounts?.[0]?.account_name || "",
       cnpj_cpf: initialData?.cnpj_cpf || "",
       address: initialData?.address || "",
@@ -172,19 +174,21 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
     const timeout = setTimeout(async () => {
       const { data: found } = await supabase
         .from('clients')
-        .select('id, name, address, country, state, city, corporate_email, contact_whatsapp')
+        .select('id, name, legal_name, address, country, state, city, corporate_email, contact_whatsapp')
         .eq('cnpj_cpf', watchedCnpj)
+        .order('created_at', { ascending: true })
+        .limit(1)
         .maybeSingle();
       const client = found as any;
       setMatchedClient(client ? { id: client.id, name: client.name } : null);
 
-      // Mesmo CNPJ = mesmo cliente: traz razão social, endereço, e-mail e telefone
-      // dele. O resto (conta, contrato, canais, squads...) fica em branco, porque é
-      // da conta nova. Só preenche campo vazio ou que ainda é o que veio do
+      // CNPJ já cadastrado: traz razão social, endereço, e-mail e telefone para
+      // poupar digitação. O resto (nome, contrato, canais, squads...) fica em branco,
+      // porque é de um cliente/conta novo. Só preenche campo vazio ou que ainda é o que veio do
       // preenchimento automático — nunca sobrescreve o que a pessoa digitou.
       const nextAuto: Record<string, string> = client
         ? {
-            name: client.name || "",
+            legal_name: client.legal_name || client.name || "",
             address: client.address || "",
             country: client.country || "",
             state: client.state || "",
@@ -213,6 +217,7 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
       console.log("Resetting form with initialData:", initialData);
       form.reset({
         name: initialData.name || "",
+        legal_name: initialData.legal_name || initialData.name || "",
         account_name: initialData.account_name || initialData.accounts?.[0]?.account_name || "",
         cnpj_cpf: initialData.cnpj_cpf || "",
         address: initialData.address || "",
@@ -245,6 +250,7 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
     } else if (!initialData && open) {
       form.reset({
         name: "",
+        legal_name: "",
         account_name: "",
         cnpj_cpf: "",
         address: "",
@@ -322,6 +328,7 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
 
       const payload = {
         name: data.name,
+        legal_name: data.legal_name || null,
         cnpj_cpf: data.cnpj_cpf,
         address: data.address,
         country: data.country,
@@ -356,10 +363,8 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
         }
       }
 
-      if (!clientId && !initialData?.id && matchedClient?.id) {
-        clientId = matchedClient.id;
-        skipClientWrite = true;
-      }
+      // Mesmo CNPJ não reaproveita cliente: cada conta é um cliente próprio
+      // (contrato, financeiro e status independentes). O CNPJ só preenche dados.
 
       // Se temos initialData.id (ou reaproveitamos o cliente já convertido do lead_id), é uma edição/atualização.
       // Se não temos id, é uma criação. Se reaproveitamos por CNPJ, não escrevemos no cliente.
@@ -451,13 +456,13 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
           }
           if (accounts && accounts.length > 0) {
             accountId = (accounts[0] as any).id;
-            await supabase.from('accounts').update({ account_name: data.account_name || data.name } as any).eq('id', accountId);
+            await supabase.from('accounts').update({ account_name: data.name } as any).eq('id', accountId);
           }
         }
         if (!accountId) {
           const { data: newAccount, error: newAccountError } = await supabase
             .from('accounts')
-            .insert({ client_id: clientId, account_name: data.account_name || data.name, status: 'active' } as any)
+            .insert({ client_id: clientId, account_name: data.name, status: 'active' } as any)
             .select('id')
             .single();
           if (newAccountError) {
@@ -722,8 +727,8 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
             </CardHeader>
             <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label htmlFor="name">Nome da empresa <span className="text-[var(--danger)]">*</span></Label>
-                <Input id="name" {...form.register("name")} placeholder="Razão social ou nome fantasia" className="bg-[var(--surface-1)]" />
+                <Label htmlFor="name">Nome do cliente / conta <span className="text-[var(--danger)]">*</span></Label>
+                <Input id="name" {...form.register("name")} placeholder="Ex: COZZI CASA, YIMARKET" className="bg-[var(--surface-1)]" />
                 {form.formState.errors.name && <p className="text-xs text-[var(--danger)]">{form.formState.errors.name.message}</p>}
               </div>
               <div className="space-y-2">
@@ -749,16 +754,15 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
                   <Alert className="bg-[var(--info-tint)] border-[var(--info)]/30 text-[var(--info)]">
                     <InfoIcon className="h-4 w-4 text-[var(--info)]" />
                     <AlertDescription className="text-xs font-medium">
-                      Já existe um cliente cadastrado com esse CNPJ/CPF: <strong>{matchedClient.name}</strong>. Razão social, endereço, e-mail e telefone foram preenchidos com os dados dele. Uma conta nova será criada dentro desse cliente (cada conta tem contrato e financeiro próprios), em vez de um cliente duplicado.
+                      Este CNPJ/CPF já está em <strong>{matchedClient.name}</strong>. Razão social, endereço, e-mail e telefone foram preenchidos com os dados dele. Será criado um <strong>cliente novo</strong>, com contrato e financeiro próprios — dê um nome que diferencie.
                     </AlertDescription>
                   </Alert>
                 </div>
               )}
 
               <div className="space-y-2 md:col-span-2">
-                <Label htmlFor="account_name">Nome da conta</Label>
-                <Input id="account_name" {...form.register("account_name")} placeholder="Ex: Unidade Norte, Marca X... (se vazio, usa o nome da empresa)" className="bg-[var(--surface-1)]" />
-                <p className="text-[10px] text-[var(--ink-3)]">Uma empresa pode ter mais de uma conta (unidades, marcas, contratos separados). Dê um nome que diferencie esta.</p>
+                <Label htmlFor="legal_name">Razão social</Label>
+                <Input id="legal_name" {...form.register("legal_name")} placeholder="Razão social da empresa (pode ser a mesma de outros clientes)" className="bg-[var(--surface-1)]" />
               </div>
 
               <div className="space-y-2 md:col-span-2">

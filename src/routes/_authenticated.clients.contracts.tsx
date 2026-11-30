@@ -110,8 +110,8 @@ function ContractsPage() {
                     </TableCell>
                     <TableCell className="text-[var(--ink-1)]">
                       {contract.accountName || contract.clientName}
-                      {contract.accountName && contract.accountName !== contract.clientName && (
-                        <div className="text-[10px] text-[var(--ink-3)]">Razão social: {contract.clientName}</div>
+                      {(contract.legalName || contract.clientName) !== (contract.accountName || contract.clientName) && (
+                        <div className="text-[10px] text-[var(--ink-3)]">Razão social: {contract.legalName || contract.clientName}</div>
                       )}
                     </TableCell>
                     <TableCell className="text-[var(--ink-3)]">{contract.type === "recurring" ? "Recorrente" : "Avulso"}</TableCell>
