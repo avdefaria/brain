@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
@@ -90,6 +90,8 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
 
   const [availableSquads, setAvailableSquads] = useState<{id: string, name: string}[]>([]);
   const [matchedClient, setMatchedClient] = useState<{ id: string; name: string } | null>(null);
+  // Valores que o preenchimento automático (CNPJ já cadastrado) colocou no formulário.
+  const autoFilledRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     const fetchData = async () => {
@@ -158,6 +160,7 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
   useEffect(() => {
     if (isEditingExistingClient || !open) {
       setMatchedClient(null);
+      autoFilledRef.current = {};
       return;
     }
     const digits = (watchedCnpj || "").replace(/\D/g, "");
@@ -169,10 +172,37 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
     const timeout = setTimeout(async () => {
       const { data: found } = await supabase
         .from('clients')
-        .select('id, name')
+        .select('id, name, address, country, state, city, corporate_email, contact_whatsapp')
         .eq('cnpj_cpf', watchedCnpj)
         .maybeSingle();
-      setMatchedClient(found ? { id: (found as any).id, name: (found as any).name } : null);
+      const client = found as any;
+      setMatchedClient(client ? { id: client.id, name: client.name } : null);
+
+      // Mesmo CNPJ = mesmo cliente: traz razão social, endereço, e-mail e telefone
+      // dele. O resto (conta, contrato, canais, squads...) fica em branco, porque é
+      // da conta nova. Só preenche campo vazio ou que ainda é o que veio do
+      // preenchimento automático — nunca sobrescreve o que a pessoa digitou.
+      const nextAuto: Record<string, string> = client
+        ? {
+            name: client.name || "",
+            address: client.address || "",
+            country: client.country || "",
+            state: client.state || "",
+            city: client.city || "",
+            corporate_email: client.corporate_email || "",
+            contact_whatsapp: client.contact_whatsapp || "",
+          }
+        : {};
+      const prevAuto = autoFilledRef.current;
+      const fields = new Set([...Object.keys(prevAuto), ...Object.keys(nextAuto)]);
+      fields.forEach((field) => {
+        const current = (form.getValues(field as any) as string) || "";
+        const canOverwrite = current === "" || current === (prevAuto[field] ?? null) || (field === "country" && current === "Brasil" && !(field in prevAuto));
+        if (canOverwrite) {
+          form.setValue(field as any, nextAuto[field] ?? (field === "country" ? "Brasil" : ""), { shouldDirty: true });
+        }
+      });
+      autoFilledRef.current = nextAuto;
     }, 500);
 
     return () => clearTimeout(timeout);
@@ -719,7 +749,7 @@ export function ClientRegistrationModal({ open, onOpenChange, onSuccess, initial
                   <Alert className="bg-[var(--info-tint)] border-[var(--info)]/30 text-[var(--info)]">
                     <InfoIcon className="h-4 w-4 text-[var(--info)]" />
                     <AlertDescription className="text-xs font-medium">
-                      Já existe um cliente cadastrado com esse CNPJ/CPF: <strong>{matchedClient.name}</strong>. Uma conta nova será criada dentro dele, em vez de um cliente duplicado.
+                      Já existe um cliente cadastrado com esse CNPJ/CPF: <strong>{matchedClient.name}</strong>. Razão social, endereço, e-mail e telefone foram preenchidos com os dados dele. Uma conta nova será criada dentro desse cliente (cada conta tem contrato e financeiro próprios), em vez de um cliente duplicado.
                     </AlertDescription>
                   </Alert>
                 </div>
