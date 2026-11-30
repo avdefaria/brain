@@ -59,6 +59,8 @@ import { updateClientStatus } from "@/lib/clients.functions";
 import { ONBOARDING_TOTAL_ITEMS } from "@/lib/onboarding-checklist";
 import { OFFBOARDING_TOTAL_ITEMS } from "@/lib/offboarding-checklist";
 import { toast } from "sonner";
+import { getMyModuleAccess } from "@/lib/module-access.functions";
+import { DeleteClientDialog } from "@/components/DeleteClientDialog";
 
 const STATUS_LABELS: Record<string, string> = {
   onboarding: "Onboarding",
@@ -92,6 +94,9 @@ function ClientsManagePage() {
   const [offboardingClient, setOffboardingClient] = useState<{ clientId: string; clientName: string } | null>(null);
   const [sortConfig, setSortConfig] = useState<{ key: "revenue" | "ltDays" | "ltv" | "openTasks"; direction: "asc" | "desc" } | null>(null);
 
+  const [clientToDelete, setClientToDelete] = useState<{ id: string; name: string } | null>(null);
+  const fetchMyAccess = useServerFn(getMyModuleAccess);
+  const { data: myAccess } = useQuery({ queryKey: ["my-module-access"], queryFn: () => fetchMyAccess() });
   const fetchClients = useServerFn(getClientsWithChannels);
   const fetchStatusCounts = useServerFn(getClientStatusCounts);
   const updateStatusFn = useServerFn(updateClientStatus);
@@ -454,6 +459,17 @@ function ClientsManagePage() {
                           <DropdownMenuItem className="cursor-pointer gap-2">
                             <FileText className="h-4 w-4 text-[var(--ink-3)]" /> Configurar entregáveis
                           </DropdownMenuItem>
+                          {myAccess?.isAdmin && (
+                            <>
+                              <DropdownMenuSeparator className="bg-[var(--line-1)]" />
+                              <DropdownMenuItem
+                                className="cursor-pointer gap-2 text-[var(--danger)] focus:text-[var(--danger)]"
+                                onClick={() => setClientToDelete({ id: String(client.id), name: String(client.name) })}
+                              >
+                                <Trash2 className="h-4 w-4" /> Excluir cliente
+                              </DropdownMenuItem>
+                            </>
+                          )}
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </TableCell>
@@ -494,6 +510,15 @@ function ClientsManagePage() {
         onConfirm={handleConfirmChurn}
         isLoading={isUpdating === pendingChurnClient?.id}
       />
+      {clientToDelete && (
+        <DeleteClientDialog
+          clientId={clientToDelete.id}
+          clientName={clientToDelete.name}
+          open={Boolean(clientToDelete)}
+          onOpenChange={(o) => { if (!o) setClientToDelete(null); }}
+          onDeleted={() => refetch()}
+        />
+      )}
       {offboardingClient && (
         <ClientOffboardingModal
           clientId={offboardingClient.clientId}

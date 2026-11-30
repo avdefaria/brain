@@ -37,13 +37,14 @@ import {
   ResponsiveContainer,
 } from "recharts";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { getClientDetail, createClientCall, createHealthScoreSurvey, getClientDeletionImpact, deleteClient } from "@/lib/clients.functions";
+import { getClientDetail, createClientCall, createHealthScoreSurvey, getClientDeletionImpact } from "@/lib/clients.functions";
 import { efficiencyBand, formatTrackedTime, formatElapsedDays } from "@/lib/efficiency";
 import { getClientsWithChannels } from "@/lib/sales-channels.functions";
 import { getClientOnboardingStatus } from "@/lib/onboarding.functions";
 import { ONBOARDING_TOTAL_ITEMS } from "@/lib/onboarding-checklist";
 import { getClientOffboardingStatus } from "@/lib/offboarding.functions";
 import { OFFBOARDING_TOTAL_ITEMS } from "@/lib/offboarding-checklist";
+import { DeleteClientDialog } from "@/components/DeleteClientDialog";
 import { ClientRegistrationModal } from "@/components/ClientRegistrationModal";
 import { ClientOnboardingModal } from "@/components/ClientOnboardingModal";
 import { ClientOffboardingModal } from "@/components/ClientOffboardingModal";
@@ -84,11 +85,8 @@ function ClientDetailPage() {
   const createCallFn = useServerFn(createClientCall);
   const createSurveyFn = useServerFn(createHealthScoreSurvey);
   const fetchDeletionImpact = useServerFn(getClientDeletionImpact);
-  const deleteClientFn = useServerFn(deleteClient);
   const navigate = useNavigate();
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [deleteConfirm, setDeleteConfirm] = useState("");
-  const [deleting, setDeleting] = useState(false);
 
   const [editOpen, setEditOpen] = useState(false);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
@@ -138,21 +136,6 @@ function ClientDetailPage() {
     const account_squads = raw.accounts?.flatMap((acc: any) => acc.account_squads || []) || [];
     return { ...raw, account_squads };
   }, [editableClients, clientId]);
-
-  const handleDeleteClient = async () => {
-    setDeleting(true);
-    try {
-      const res = await deleteClientFn({ data: { id: clientId, confirmName: deleteConfirm } });
-      toast.success(`Cliente "${res.name}" excluído`);
-      queryClient.invalidateQueries();
-      setDeleteOpen(false);
-      navigate({ to: "/clients/manage" });
-    } catch (e: any) {
-      toast.error(e?.message || "Erro ao excluir cliente");
-    } finally {
-      setDeleting(false);
-    }
-  };
 
   const handleRegisterCall = async () => {
     if (callDescription.trim().length === 0) {
@@ -251,7 +234,7 @@ function ClientDetailPage() {
             <Button
               variant="outline"
               className="rounded-full border-[var(--danger)] text-[var(--danger)] hover:bg-[var(--danger-tint)] gap-2"
-              onClick={() => { setDeleteConfirm(""); setDeleteOpen(true); }}
+              onClick={() => setDeleteOpen(true)}
             >
               <Trash2 className="h-4 w-4" /> Excluir
             </Button>
@@ -544,47 +527,13 @@ function ClientDetailPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={deleteOpen} onOpenChange={(o) => !deleting && setDeleteOpen(o)}>
-        <DialogContent className="sm:max-w-md rounded-2xl border-[var(--line-1)]">
-          <DialogHeader>
-            <DialogTitle className="font-title font-bold text-[var(--danger)]">Excluir cliente definitivamente</DialogTitle>
-            <DialogDescription className="text-xs text-[var(--ink-3)]">
-              Isso não pode ser desfeito. Tudo o que está ligado a "{client.name}" será apagado junto.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 py-2">
-            {(deletionImpact?.items?.length ?? 0) > 0 ? (
-              <ul className="text-sm text-[var(--ink-1)] space-y-1">
-                {deletionImpact!.items.map((i) => (
-                  <li key={i.label} className="flex justify-between border-b border-[var(--surface-2)] pb-1">
-                    <span>{i.label}</span>
-                    <span className="font-bold">{i.count}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-sm text-[var(--ink-3)]">Nenhum registro ligado a este cliente.</p>
-            )}
-            {(deletionImpact?.paidReceivables ?? 0) > 0 && (
-              <p className="text-xs font-bold text-[var(--danger)]">
-                Atenção: {deletionImpact!.paidReceivables} recebível(is) já pago(s) serão apagados e o histórico financeiro some.
-              </p>
-            )}
-            <Label className="text-xs font-bold text-[var(--ink-3)] uppercase">Digite o nome do cliente para confirmar</Label>
-            <Input value={deleteConfirm} onChange={(e) => setDeleteConfirm(e.target.value)} placeholder={client.name} className="border-[var(--line-1)] rounded-xl" />
-          </div>
-          <DialogFooter className="gap-2 sm:gap-2">
-            <Button variant="outline" className="rounded-full border-[var(--line-1)] text-[var(--ink-3)]" onClick={() => setDeleteOpen(false)} disabled={deleting}>Cancelar</Button>
-            <Button
-              className="rounded-full bg-[var(--danger)] hover:bg-[var(--danger)]/90 text-white"
-              onClick={handleDeleteClient}
-              disabled={deleting || deleteConfirm.trim().toLowerCase() !== String(client.name).trim().toLowerCase()}
-            >
-              {deleting ? "Excluindo..." : "Excluir definitivamente"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <DeleteClientDialog
+        clientId={clientId}
+        clientName={client.name}
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        onDeleted={() => navigate({ to: "/clients/manage" })}
+      />
 
       <Dialog open={surveyOpen} onOpenChange={setSurveyOpen}>
         <DialogContent className="sm:max-w-md rounded-2xl border-[var(--line-1)]">
