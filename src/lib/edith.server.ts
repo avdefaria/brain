@@ -29,6 +29,7 @@ const ACTIONS = [
   "performance_summary",
   "performance_by_account",
   "list_records",
+  "create_client",
 ] as const;
 
 // Etapas do funil que a Edith pode usar. "vendas_feitas" fica de fora de
@@ -256,6 +257,8 @@ export async function handleEdithAction(request: Request): Promise<Response> {
         return await handlePerformance(supabaseUrl, serviceRoleKey, params, "by_account");
       case "list_records":
         return await handleListRecords(supabaseUrl, serviceRoleKey, params);
+      case "create_client":
+        return await handleCreateClient(supabaseUrl, serviceRoleKey, params);
     }
   } catch (err) {
     console.error(`[edith] Erro inesperado na ação ${action}:`, err);
@@ -1146,4 +1149,296 @@ async function handleListRecords(
   };
 
   return TEST_DATA_TABLES.has(p.table) ? await markTestData(run()) : await run();
+}
+
+
+// ---------------------------------------------------------------------------
+// create_client — cadastro de cliente fixo, sem passar pelo funil de leads.
+// Escopo fechado de propósito: .strict() recusa qualquer campo fora da lista
+// (health_score, status, cobrança/recebíveis, vendas_feitas...). Esses
+// continuam só na interface. O cliente nasce 'onboarding' (padrão do cadastro
+// manual) e NENHUM recebível é gerado: cobrança é decisão humana.
+// ---------------------------------------------------------------------------
+const CREATE_CLIENT_MRR_MONTHS = 12;
+
+export const createClientParamsSchema = z
+  .object({
+    name: z.string().trim().min(1, "name é obrigatório.").max(200),
+    company: z.string().trim().min(1).max(200).nullable().optional(),
+    // Cada item é um nome de conta/loja ou um canal ("Shopee", "ML"...), ou
+    // { account_name, channel }.
+    accounts: z
+      .array(
+        z.union([
+          z.string().trim().min(1).max(200),
+          z
+            .object({
+              account_name: z.string().trim().min(1).max(200),
+              channel: z.string().trim().min(1).max(100).nullable().optional(),
+            })
+            .strict(),
+        ]),
+      )
+      .max(20)
+      .optional(),
+    contract_value: z.number().nonnegative().max(10_000_000).nullable().optional(),
+    start_date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "start_date deve ser AAAA-MM-DD.")
+      .refine((d) => {
+        const dt = new Date(`${d}T00:00:00Z`);
+        return !Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === d;
+      }, "start_date inválida.")
+      .nullable()
+      .optional(),
+    responsible_name: z.string().trim().min(1).max(200).nullable().optional(),
+  })
+  .strict();
+
+function normalizeName(v: string): string {
+  return v
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Apelidos comuns que a Edith pode usar para os canais já cadastrados.
+const CHANNEL_ALIASES: Record<string, string> = {
+  ml: "mercado livre",
+  meli: "mercado livre",
+  tiktok: "tiktok shop",
+  "tik tok": "tiktok shop",
+  amazon: "amazon",
+};
+
+function addMonthsIso(isoDate: string, months: number): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d.toISOString().slice(0, 10);
+}
+
+export type CreateClientLookups = {
+  clients: { id: string; name: string }[];
+  channels: { id: string; name: string }[];
+  squads: { id: string; name: string }[];
+  profiles: { id: string; full_name: string }[];
+};
+
+export type CreateClientPlan =
+  | { duplicate: { id: string; name: string } }
+  | {
+      client: Record<string, unknown>;
+      accounts: { account_name: string; channel_id: string | null }[];
+      squad_id: string | null;
+      contract: Record<string, unknown> | null; // sem client_id/account_id: preenchidos na execução
+      warnings: string[];
+    };
+
+// Pura (sem rede): decide o que será criado a partir dos parâmetros + o que já
+// existe. Fica separada do handler para ser testada.
+export function buildCreateClientPlan(
+  p: z.infer<typeof createClientParamsSchema>,
+  lookups: CreateClientLookups,
+  today: string,
+): CreateClientPlan {
+  const wanted = normalizeName(p.name);
+  const duplicate = lookups.clients.find((c) => normalizeName(c.name) === wanted);
+  if (duplicate) return { duplicate };
+
+  const warnings: string[] = [];
+  const findChannel = (raw: string) => {
+    const key = normalizeName(raw);
+    const target = CHANNEL_ALIASES[key] ?? key;
+    return lookups.channels.find((c) => normalizeName(c.name) === target) ?? null;
+  };
+
+  const accounts: { account_name: string; channel_id: string | null }[] = [];
+  for (const item of p.accounts ?? []) {
+    if (typeof item === "string") {
+      const ch = findChannel(item);
+      accounts.push(
+        ch
+          ? { account_name: `${p.name} (${ch.name})`, channel_id: ch.id }
+          : { account_name: item, channel_id: null },
+      );
+    } else {
+      const ch = item.channel ? findChannel(item.channel) : null;
+      if (item.channel && !ch) {
+        warnings.push(`Canal "${item.channel}" não existe no Brain; a conta "${item.account_name}" foi criada sem canal.`);
+      }
+      accounts.push({ account_name: item.account_name, channel_id: ch?.id ?? null });
+    }
+  }
+  // Como no cadastro pela tela: sem contas informadas, cria uma com o nome do cliente.
+  if (accounts.length === 0) accounts.push({ account_name: p.name, channel_id: null });
+
+  let squadId: string | null = null;
+  const notes: string[] = [`Cadastrado pela Edith em ${today.split("-").reverse().join("/")}.`];
+  if (p.company && normalizeName(p.company) !== wanted) notes.push(`Empresa: ${p.company}.`);
+  if (p.responsible_name) {
+    const r = normalizeName(p.responsible_name);
+    const squad = lookups.squads.find((s) => normalizeName(s.name) === r);
+    if (squad) {
+      squadId = squad.id;
+    } else {
+      const person = lookups.profiles.find((x) => normalizeName(x.full_name) === r);
+      notes.push(`Responsável: ${person ? person.full_name : p.responsible_name}.`);
+      warnings.push(
+        `"${p.responsible_name}" não é um squad; o Brain não tem campo de responsável pessoal por cliente, então foi anotado nos comentários do cliente.`,
+      );
+    }
+  }
+
+  const startDate = p.start_date ?? today;
+  const value = p.contract_value ?? 0;
+  const contract =
+    value > 0
+      ? {
+          type: "recurring",
+          monthly_value: value,
+          start_date: startDate,
+          mrr_months: CREATE_CLIENT_MRR_MONTHS,
+          renewal_date: addMonthsIso(startDate, CREATE_CLIENT_MRR_MONTHS),
+          status: "active",
+        }
+      : null;
+  if (contract && accounts.length > 1) {
+    warnings.push("O contrato foi vinculado à primeira conta; ajuste na tela se o valor deve ser dividido entre as contas.");
+  }
+
+  return {
+    client: {
+      name: p.name,
+      start_date: startDate,
+      status: "onboarding",
+      risk_level: "low",
+      health_score: 100,
+      extra_comments: notes.join(" "),
+    },
+    accounts,
+    squad_id: squadId,
+    contract,
+    warnings,
+  };
+}
+
+async function handleCreateClient(
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  rawParams: Record<string, unknown>,
+): Promise<Response> {
+  const parsed = createClientParamsSchema.safeParse(rawParams);
+  if (!parsed.success) {
+    return json({ error: "Parâmetros inválidos.", details: parsed.error.flatten() }, 400);
+  }
+
+  const get = async (path: string) => {
+    const res = await postgrest(supabaseUrl, serviceRoleKey, path);
+    if (!res.ok) throw new Error(`Falha ao consultar ${path}: ${res.status}`);
+    return (await res.json()) as any[];
+  };
+  const lookups: CreateClientLookups = {
+    clients: await get("/clients?select=id,name&limit=5000"),
+    channels: await get("/sales_channels?select=id,name"),
+    squads: await get("/squads?select=id,name"),
+    profiles: await get("/profiles?select=id,full_name"),
+  };
+
+  const plan = buildCreateClientPlan(parsed.data, lookups, todayInSaoPaulo());
+  if ("duplicate" in plan) {
+    return json(
+      {
+        error: `Já existe um cliente chamado "${plan.duplicate.name}". Nada foi criado.`,
+        existing_client_id: plan.duplicate.id,
+      },
+      409,
+    );
+  }
+
+  const insert = (table: string, body: unknown) =>
+    postgrest(supabaseUrl, serviceRoleKey, `/${table}`, {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify(body),
+    });
+
+  const clientRes = await insert("clients", plan.client);
+  if (!clientRes.ok) {
+    const err: any = await clientRes.json().catch(() => null);
+    return json({ error: err?.message ?? "Erro ao criar o cliente." }, 422);
+  }
+  const clientId: string = ((await clientRes.json()) as any[])[0].id;
+
+  // Tudo abaixo depende do cliente; se qualquer passo falhar, apaga o cliente
+  // (as tabelas ligadas têm ON DELETE CASCADE) para não deixar cadastro pela metade.
+  const rollback = async () => {
+    await postgrest(supabaseUrl, serviceRoleKey, `/clients?id=eq.${clientId}`, { method: "DELETE" }).catch(() => null);
+  };
+  const fail = async (what: string, res: Response) => {
+    const err: any = await res.json().catch(() => null);
+    console.error(`[edith] create_client: falha em ${what}; revertendo.`, err);
+    await rollback();
+    return json({ error: `Erro ao criar ${what}. Nada foi cadastrado.`, detail: err?.message ?? null }, 500);
+  };
+
+  try {
+    const accRes = await insert(
+      "accounts",
+      plan.accounts.map((a) => ({
+        client_id: clientId,
+        account_name: a.account_name,
+        status: "active",
+      })),
+    );
+    if (!accRes.ok) return await fail("as contas", accRes);
+    const accountRows = (await accRes.json()) as { id: string; account_name: string }[];
+
+    const channelIds = [...new Set(plan.accounts.map((a) => a.channel_id).filter((x): x is string => !!x))];
+    if (channelIds.length > 0) {
+      const chRes = await insert(
+        "client_sales_channels",
+        channelIds.map((id) => ({ client_id: clientId, sales_channel_id: id })),
+      );
+      if (!chRes.ok) return await fail("os canais", chRes);
+    }
+
+    if (plan.squad_id) {
+      const sqRes = await insert(
+        "account_squads",
+        accountRows.map((a) => ({ account_id: a.id, squad_id: plan.squad_id })),
+      );
+      if (!sqRes.ok) return await fail("o vínculo com o squad", sqRes);
+    }
+
+    let contractId: string | null = null;
+    if (plan.contract) {
+      const cRes = await insert("contracts", {
+        ...plan.contract,
+        client_id: clientId,
+        account_id: accountRows[0]!.id,
+      });
+      if (!cRes.ok) return await fail("o contrato", cRes);
+      contractId = ((await cRes.json()) as any[])[0].id;
+    }
+
+    return json(
+      {
+        success: true,
+        client_id: clientId,
+        status: "onboarding",
+        accounts: accountRows.map((a) => ({ id: a.id, name: a.account_name })),
+        contract_id: contractId,
+        receivables_generated: false,
+        warnings: plan.warnings,
+        note: "Nenhum recebível (cobrança) foi gerado: isso é feito por uma pessoa na tela do Brain.",
+      },
+      200,
+    );
+  } catch (err) {
+    console.error("[edith] create_client: erro inesperado; revertendo.", err);
+    await rollback();
+    return json({ error: "Erro inesperado. Nada foi cadastrado." }, 500);
+  }
 }

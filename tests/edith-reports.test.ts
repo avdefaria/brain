@@ -176,3 +176,82 @@ describe("list_records", () => {
     expect(buildListRecordsQuery({ table: "tasks" })).toContain("limit=30");
   });
 });
+
+// ---------------------------------------------------------------------------
+// create_client
+// ---------------------------------------------------------------------------
+import { buildCreateClientPlan } from "../src/lib/edith.server";
+
+const lookups = {
+  clients: [{ id: "c1", name: "Loja Existente" }],
+  channels: [
+    { id: "ch-ml", name: "Mercado Livre" },
+    { id: "ch-sh", name: "Shopee" },
+    { id: "ch-tt", name: "TikTok Shop" },
+  ],
+  squads: [{ id: "sq1", name: "Squad Alpha" }],
+  profiles: [{ id: "p1", full_name: "Nicolly Souza" }],
+};
+
+describe("buildCreateClientPlan", () => {
+  const base = { name: "Cliente Novo" } as any;
+
+  test("cliente com o mesmo nome (sem acento/caixa) é duplicado e não cria nada", () => {
+    const plan = buildCreateClientPlan({ name: "  loja existente " } as any, lookups, "2026-11-30");
+    expect("duplicate" in plan).toBe(true);
+  });
+
+  test("nasce onboarding, sem contrato quando não há valor, com conta padrão", () => {
+    const plan: any = buildCreateClientPlan(base, lookups, "2026-11-30");
+    expect(plan.client.status).toBe("onboarding");
+    expect(plan.client.start_date).toBe("2026-11-30");
+    expect(plan.contract).toBeNull();
+    expect(plan.accounts).toEqual([{ account_name: "Cliente Novo", channel_id: null }]);
+  });
+
+  test("apelidos de canal (ML, TikTok) viram o canal real e nomeiam a conta", () => {
+    const plan: any = buildCreateClientPlan({ ...base, accounts: ["Shopee", "ML", "TikTok"] }, lookups, "2026-11-30");
+    expect(plan.accounts.map((a: any) => a.channel_id)).toEqual(["ch-sh", "ch-ml", "ch-tt"]);
+    expect(plan.accounts[1].account_name).toBe("Cliente Novo (Mercado Livre)");
+  });
+
+  test("canal desconhecido num objeto vira aviso e conta sem canal", () => {
+    const plan: any = buildCreateClientPlan(
+      { ...base, accounts: [{ account_name: "Loja X", channel: "Marketplace Inexistente" }] },
+      lookups,
+      "2026-11-30",
+    );
+    expect(plan.accounts[0].channel_id).toBeNull();
+    expect(plan.warnings.length).toBe(1);
+  });
+
+  test("valor do contrato gera contrato recorrente de 12 meses e nenhum recebível", () => {
+    const plan: any = buildCreateClientPlan({ ...base, contract_value: 3500, start_date: "2026-12-05" }, lookups, "2026-11-30");
+    expect(plan.contract).toMatchObject({ type: "recurring", monthly_value: 3500, mrr_months: 12, start_date: "2026-12-05", renewal_date: "2027-12-05" });
+    expect(Object.keys(plan)).not.toContain("receivables");
+  });
+
+  test("responsável que é squad vincula; que é pessoa vai para os comentários com aviso", () => {
+    const squad: any = buildCreateClientPlan({ ...base, responsible_name: "squad alpha" }, lookups, "2026-11-30");
+    expect(squad.squad_id).toBe("sq1");
+    const pessoa: any = buildCreateClientPlan({ ...base, responsible_name: "Nicolly Souza" }, lookups, "2026-11-30");
+    expect(pessoa.squad_id).toBeNull();
+    expect(pessoa.client.extra_comments).toContain("Responsável: Nicolly Souza");
+    expect(pessoa.warnings.length).toBe(1);
+  });
+});
+
+import { createClientParamsSchema } from "../src/lib/edith.server";
+
+describe("createClientParamsSchema (escopo fechado)", () => {
+  test("recusa campos fora do escopo: health_score, status, vendas_feitas, recebíveis", () => {
+    for (const extra of [{ health_score: 10 }, { status: "ativo" }, { vendas_feitas: true }, { receivables: [] }]) {
+      expect(createClientParamsSchema.safeParse({ name: "X", ...extra }).success).toBe(false);
+    }
+  });
+  test("exige nome e data real", () => {
+    expect(createClientParamsSchema.safeParse({}).success).toBe(false);
+    expect(createClientParamsSchema.safeParse({ name: "X", start_date: "2026-02-31" }).success).toBe(false);
+    expect(createClientParamsSchema.safeParse({ name: "X", start_date: "2026-12-01", contract_value: 100 }).success).toBe(true);
+  });
+});
