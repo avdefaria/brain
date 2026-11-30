@@ -1,15 +1,20 @@
 import { useMemo } from "react";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, Megaphone, ShoppingBag, TrendingDown, TrendingUp, FlaskConical } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { AlertTriangle, FileSpreadsheet, Loader2, Megaphone, ShoppingBag, TrendingDown, TrendingUp } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { PrivateText } from "@/components/PrivateText";
+import { PeriodFilter, usePeriodState, type PeriodState } from "@/components/PeriodFilter";
 import { cn } from "@/lib/utils";
+import { getPerformanceData } from "@/lib/performance.functions";
 import {
-  ATTENTION_DROP_THRESHOLD,
-  getSaoPauloMonthInfo,
-  mockPerformance,
-  type AccountPerformance,
-} from "@/lib/performance-mock";
+  ATTENTION_DROP,
+  computePerformance,
+  formatBrDate,
+  latestDate,
+  type RealPerformance,
+} from "@/lib/performance-real";
 
 export const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
 export const pct = (v: number, digits = 1) =>
@@ -17,8 +22,8 @@ export const pct = (v: number, digits = 1) =>
 export const ratio = (v: number) => v.toFixed(1).replace(".", ",");
 export const plainPct = (v: number) => `${(v * 100).toFixed(1).replace(".", ",")}%`;
 
-// "Hoje" contra ontem: o dia ainda está em andamento, então só destacamos os extremos.
-// Verde: já superou ontem. Vermelho: queda de mais de 50%. Cinza: no meio.
+// Último dia contra o anterior: só destacamos os extremos.
+// Verde: já superou o dia anterior. Vermelho: queda de mais de 50%. Cinza: no meio.
 export const TODAY_DROP_ALERT = 0.5;
 export type Tone = "up" | "down" | "neutral";
 export function todayTone(todayVsYesterday: number): Tone {
@@ -29,85 +34,167 @@ export function todayTone(todayVsYesterday: number): Tone {
 export const toneTextClass = (tone: Tone) =>
   tone === "up" ? "text-[var(--success)]" : tone === "down" ? "text-[var(--danger)]" : "text-[var(--ink-3)]";
 
+// Dados mais velhos que isto (dias, contando do último dia importado) ganham aviso.
+const STALE_AFTER_DAYS = 3;
+
+export function periodLabel(state: PeriodState, perf?: RealPerformance | null): string {
+  if (state.preset === "today") return "Último dia";
+  if (state.preset === "7d") return "7 dias";
+  if (state.preset === "30d") return "30 dias";
+  const r = perf?.range ?? state.custom;
+  return r ? `${formatBrDate(r.start).slice(0, 5)} a ${formatBrDate(r.end).slice(0, 5)}` : "Período";
+}
+
+export function todayInSaoPauloIso(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(now); // AAAA-MM-DD
+  return parts;
+}
+
 interface PerformanceViewProps {
   accounts: any[];
 }
 
 export function PerformanceView({ accounts }: PerformanceViewProps) {
-  const { day, monthLabel } = useMemo(() => getSaoPauloMonthInfo(), []);
+  const fetchData = useServerFn(getPerformanceData);
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["performance-data"],
+    queryFn: () => fetchData(),
+  });
+  const [period, setPeriod] = usePeriodState();
 
   const rows = useMemo(() => {
+    if (!data) return [];
     return accounts
       .filter((acc) => !acc.isInternal)
-      .map((acc) => ({ acc, perf: mockPerformance(String(acc.id), day) }))
-      .sort((a, b) => b.perf.gmvMonth - a.perf.gmvMonth);
-  }, [accounts, day]);
+      .map((acc) => {
+        const id = String(acc.id);
+        const perf = computePerformance(
+          data.daily[id] ?? [],
+          data.summaries[id] ?? [],
+          data.adsPeriods[id] ?? [],
+          period.preset,
+          period.custom,
+        );
+        return { acc, perf };
+      })
+      .sort((a, b) => (b.perf?.paid ?? -1) - (a.perf?.paid ?? -1));
+  }, [accounts, data, period]);
 
+  // Sugestão para o "Período": o mês do dia mais recente que existe nas planilhas.
+  const defaultCustom = useMemo(() => {
+    if (!data) return null;
+    const latest = Object.values(data.daily)
+      .map((d) => latestDate(d))
+      .filter((d): d is string => !!d)
+      .sort()
+      .pop();
+    return latest ? { start: `${latest.slice(0, 7)}-01`, end: latest } : null;
+  }, [data]);
+
+  const withData = rows.filter((r) => r.perf);
   const totals = useMemo(() => {
-    const sum = (pick: (p: AccountPerformance) => number) => rows.reduce((s, r) => s + pick(r.perf), 0);
-    const gmvMonth = sum((p) => p.gmvMonth);
-    const gmvPrevSame = sum((p) => p.gmvPrevSamePeriod);
-    const adsSpend = sum((p) => p.adsSpend);
-    const adsRevenue = sum((p) => p.adsRevenue);
+    const perfs = withData.map((r) => r.perf!);
+    const sum = (pick: (p: RealPerformance) => number) => perfs.reduce((s, p) => s + pick(p), 0);
+    const comparable = perfs.filter((p) => p.prevPaid != null);
+    const prevPaid = comparable.reduce((s, p) => s + (p.prevPaid ?? 0), 0);
+    const comparablePaid = comparable.reduce((s, p) => s + p.paid, 0);
+    const withPrevDay = perfs.filter((p) => p.lastDayPrev != null);
+    const lastDayPrev = withPrevDay.reduce((s, p) => s + (p.lastDayPrev ?? 0), 0);
+    const lastDayPaidComparable = withPrevDay.reduce((s, p) => s + p.lastDayPaid, 0);
+    const adsPerfs = perfs.filter((p) => p.ads);
+    const adsSpend = adsPerfs.reduce((s, p) => s + p.ads!.spend, 0);
+    const adsRevenue = adsPerfs.reduce((s, p) => s + p.ads!.revenue, 0);
+    const ranges = new Set(perfs.map((p) => `${p.range.start}|${p.range.end}`));
     return {
-      gmvToday: sum((p) => p.gmvToday),
-      gmvYesterday: sum((p) => p.gmvYesterday),
-      gmvMonth,
-      gmvPrevSame,
-      growth: gmvPrevSame > 0 ? gmvMonth / gmvPrevSame - 1 : 0,
-      gmvPrevMonthTotal: sum((p) => p.gmvPrevMonthTotal),
+      paid: sum((p) => p.paid),
+      placed: sum((p) => p.placed),
+      growth: comparable.length > 0 && prevPaid > 0 ? comparablePaid / prevPaid - 1 : null,
+      comparableCount: comparable.length,
+      lastDayPaid: sum((p) => p.lastDayPaid),
+      lastDayVsPrev: lastDayPrev > 0 ? lastDayPaidComparable / lastDayPrev : null,
+      orders: sum((p) => p.ordersPaid),
       adsSpend,
-      roas: adsSpend > 0 ? adsRevenue / adsSpend : 0,
-      acos: adsRevenue > 0 ? adsSpend / adsRevenue : 0,
-      active: rows.filter((r) => r.acc.status === "active").length,
-      // Contas com GMV do mês acima do mesmo período do mês anterior.
-      growing: rows.filter((r) => r.perf.growth > 0).length,
-      attention: rows.filter((r) => r.perf.attention).length,
+      adsRevenue,
+      adsCount: adsPerfs.length,
+      attention: perfs.filter((p) => p.attention).length,
+      sameRange: ranges.size === 1 ? perfs[0]?.range : null,
     };
-  }, [rows]);
+  }, [withData]);
+
+  const rangeText = totals.sameRange
+    ? `${formatBrDate(totals.sameRange.start)} a ${formatBrDate(totals.sameRange.end)}`
+    : period.preset === "custom"
+      ? "período escolhido"
+      : "até o último dia de cada conta";
+
+  if (isLoading) {
+    return (
+      <div className="flex h-64 items-center justify-center">
+        <Loader2 className="h-8 w-8 animate-spin text-[var(--violet-500)]" />
+      </div>
+    );
+  }
+  if (error || !data) {
+    return (
+      <div className="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-tint)] p-4 text-sm text-[var(--ink-1)]">
+        Não consegui carregar os dados de performance.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
-      <SampleDataNotice />
-
-      {/* Totais de todas as contas */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6">
-        <TotalTile
-          label="GMV hoje"
-          value={brl.format(totals.gmvToday)}
-          sub={`${plainPct(totals.gmvYesterday > 0 ? totals.gmvToday / totals.gmvYesterday : 0)} de ontem`}
-          subTone={todayTone(totals.gmvYesterday > 0 ? totals.gmvToday / totals.gmvYesterday : 0)}
-        />
-        <TotalTile
-          label={`GMV ${monthLabel} 1–${day}`}
-          value={brl.format(totals.gmvMonth)}
-          delta={totals.growth}
-          sub="vs mesmo período do mês anterior"
-        />
-        <TotalTile
-          label="Mês anterior"
-          value={brl.format(totals.gmvPrevMonthTotal)}
-          sub={`fechado · até o dia ${day}: ${brl.format(totals.gmvPrevSame)}`}
-        />
-        <TotalTile
-          label="Investimento Ads"
-          value={brl.format(totals.adsSpend)}
-          sub={`ROAS ${ratio(totals.roas)}x · ACOS ${plainPct(totals.acos)}`}
-        />
-        <TotalTile
-          label="Contas ativas"
-          value={String(totals.active)}
-          sub={`${totals.growing} acima do mês anterior`}
-        />
-        <TotalTile
-          label="Em atenção"
-          value={String(totals.attention)}
-          sub={`queda de ${Math.abs(ATTENTION_DROP_THRESHOLD * 100)}% ou mais`}
-          valueClassName={totals.attention > 0 ? "text-[var(--danger)]" : undefined}
-        />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <PeriodFilter value={period} onChange={setPeriod} defaultCustom={defaultCustom} />
+        <p className="flex items-center gap-1.5 text-[11px] text-[var(--ink-3)]">
+          <FileSpreadsheet className="h-3.5 w-3.5" />
+          Planilhas do Seller Center
+          {data.lastImportAt ? ` · atualizado em ${formatDateTime(data.lastImportAt)}` : " · nenhuma importada ainda"}
+        </p>
       </div>
 
-      {/* Cards por conta */}
+      {withData.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-[var(--line-1)] bg-[var(--surface-1)] p-8 text-center">
+          <FileSpreadsheet className="mx-auto mb-3 h-8 w-8 text-[var(--ink-3)]" />
+          <p className="text-sm font-bold text-[var(--ink-1)]">Ainda não há planilhas importadas</p>
+          <p className="mt-1 text-xs text-[var(--ink-3)]">
+            Coloque as planilhas do Seller Center na pasta de cada cliente no Drive para os números aparecerem aqui.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6">
+          <TotalTile
+            label={`Vendas pagas · ${periodLabel(period, totals.sameRange ? withData[0]!.perf : null)}`}
+            value={brl.format(totals.paid)}
+            delta={totals.growth ?? undefined}
+            sub={totals.growth == null ? "sem comparação com o período anterior" : `vs período anterior · ${rangeText}`}
+          />
+          <TotalTile label="GMV total (pedidos feitos)" value={brl.format(totals.placed)} sub="inclui o que foi cancelado ou não pago" />
+          <TotalTile
+            label="Último dia"
+            value={brl.format(totals.lastDayPaid)}
+            sub={totals.lastDayVsPrev == null ? "sem dia anterior para comparar" : `${plainPct(totals.lastDayVsPrev)} do dia anterior`}
+            subTone={totals.lastDayVsPrev == null ? undefined : todayTone(totals.lastDayVsPrev)}
+          />
+          <TotalTile
+            label="Investimento Ads"
+            value={totals.adsCount > 0 ? brl.format(totals.adsSpend) : "—"}
+            sub={
+              totals.adsCount > 0
+                ? `ROAS ${ratio(totals.adsSpend > 0 ? totals.adsRevenue / totals.adsSpend : 0)}x · ACOS ${plainPct(totals.adsRevenue > 0 ? totals.adsSpend / totals.adsRevenue : 0)}`
+                : "sem relatório de anúncios neste período"
+            }
+          />
+          <TotalTile label="Contas com dados" value={`${withData.length} de ${rows.length}`} sub={`${totals.orders.toLocaleString("pt-BR")} pedidos pagos`} />
+          <TotalTile
+            label="Em atenção"
+            value={String(totals.attention)}
+            sub={`queda de ${Math.abs(ATTENTION_DROP * 100)}% ou mais`}
+            valueClassName={totals.attention > 0 ? "text-[var(--danger)]" : undefined}
+          />
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
         {rows.length === 0 && (
           <div className="col-span-full rounded-xl border border-dashed border-[var(--line-1)] bg-[var(--surface-1)] py-12 text-center text-[var(--ink-3)]">
@@ -115,25 +202,34 @@ export function PerformanceView({ accounts }: PerformanceViewProps) {
           </div>
         )}
         {rows.map(({ acc, perf }, index) => (
-          <PerformanceCard key={acc.id} acc={acc} perf={perf} rank={index + 1} monthLabel={monthLabel} day={day} />
+          <PerformanceCard key={acc.id} acc={acc} perf={perf} rank={index + 1} period={period} />
         ))}
       </div>
     </div>
   );
 }
 
-export function SampleDataNotice() {
+export function formatDateTime(iso: string): string {
+  const d = new Date(iso);
+  return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: "America/Sao_Paulo",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(d);
+}
+
+export function StaleBadge({ asOf }: { asOf: string }) {
+  const days = Math.round(
+    (Date.parse(`${todayInSaoPauloIso()}T00:00:00Z`) - Date.parse(`${asOf}T00:00:00Z`)) / 86_400_000,
+  );
   return (
-    <div className="flex items-start gap-3 rounded-xl border border-[var(--warning)]/30 bg-[var(--warning-tint)] p-4">
-      <FlaskConical className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning)]" />
-      <div>
-        <p className="text-sm font-bold text-[var(--ink-1)]">Dados de exemplo</p>
-        <p className="text-xs text-[var(--ink-2)]">
-          Esta visão ainda não está ligada a planilha nem à API da Shopee. Os valores abaixo são gerados só para validar o
-          layout e não representam nenhum cliente.
-        </p>
-      </div>
-    </div>
+    <span className={cn("text-[10px] font-medium", days > STALE_AFTER_DAYS ? "text-[var(--warning)]" : "text-[var(--ink-3)]")}>
+      dados até {formatBrDate(asOf)}
+      {days > STALE_AFTER_DAYS ? ` · ${days} dias atrás` : ""}
+    </span>
   );
 }
 
@@ -143,15 +239,13 @@ function TotalTile({
   sub,
   subTone,
   delta,
-  badge,
   valueClassName,
 }: {
   label: string;
   value: string;
   sub?: string;
-  subTone?: Tone;
-  delta?: number;
-  badge?: string | undefined;
+  subTone?: Tone | undefined;
+  delta?: number | undefined;
   valueClassName?: string | undefined;
 }) {
   return (
@@ -161,11 +255,6 @@ function TotalTile({
       <div className="mt-1 flex flex-wrap items-center gap-2">
         {delta !== undefined && <DeltaBadge value={delta} />}
         {sub && <span className={cn("text-[11px]", subTone ? toneTextClass(subTone) : "text-[var(--ink-3)]")}>{sub}</span>}
-        {badge && (
-          <span className="rounded-full bg-[var(--danger-tint)] px-2 py-0.5 text-[10px] font-bold text-[var(--danger)]">
-            {badge}
-          </span>
-        )}
       </div>
     </div>
   );
@@ -191,21 +280,19 @@ function PerformanceCard({
   acc,
   perf,
   rank,
-  monthLabel,
-  day,
+  period,
 }: {
   acc: any;
-  perf: AccountPerformance;
+  perf: RealPerformance | null;
   rank: number;
-  monthLabel: string;
-  day: number;
+  period: PeriodState;
 }) {
-  const todayColor = toneTextClass(todayTone(perf.todayVsYesterday));
   const body = (
     <Card
       className={cn(
         "group h-full overflow-hidden border bg-[var(--surface-1)] shadow-sm transition-all hover:shadow-md",
-        perf.attention ? "border-[var(--danger)]/40" : "border-[var(--line-1)]",
+        perf?.attention ? "border-[var(--danger)]/40" : "border-[var(--line-1)]",
+        !perf && "opacity-70",
       )}
     >
       <CardContent className="space-y-4 p-6">
@@ -221,7 +308,7 @@ function PerformanceCard({
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <span className="inline-flex items-center gap-1 rounded bg-[var(--surface-3)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--ink-2)]">
                 <ShoppingBag className="h-3 w-3" />
-                {perf.platform}
+                Shopee
               </span>
               {acc.squads?.map((s: any) => (
                 <span
@@ -234,51 +321,85 @@ function PerformanceCard({
               ))}
             </div>
           </div>
-          <div className="flex shrink-0 flex-col items-end gap-1.5">
-            <DeltaBadge value={perf.growth} />
-            {perf.attention && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--danger-tint)] px-2 py-0.5 text-[10px] font-bold text-[var(--danger)]">
-                <AlertTriangle className="h-3 w-3" />
-                Atenção
-              </span>
-            )}
-          </div>
+          {perf && (
+            <div className="flex shrink-0 flex-col items-end gap-1.5">
+              {perf.growth != null ? (
+                <DeltaBadge value={perf.growth} />
+              ) : (
+                <span className="rounded-full bg-[var(--surface-3)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-3)]">
+                  sem comparação
+                </span>
+              )}
+              {perf.attention && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--danger-tint)] px-2 py-0.5 text-[10px] font-bold text-[var(--danger)]">
+                  <AlertTriangle className="h-3 w-3" />
+                  Atenção
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="flex items-end justify-between gap-4 border-y border-[var(--surface-2)] py-3">
-          <div>
-            <p className="text-[10px] font-bold uppercase text-[var(--ink-3)]">
-              GMV {monthLabel} 1–{day}
+        {!perf ? (
+          <div className="rounded-lg border border-dashed border-[var(--line-1)] p-4 text-center">
+            <p className="text-sm font-bold text-[var(--ink-2)]">Sem planilhas importadas</p>
+            <p className="mt-1 text-[11px] text-[var(--ink-3)]">
+              Coloque as planilhas do Seller Center na pasta deste cliente no Drive.
             </p>
-            <p className="mt-1 text-2xl font-bold tabular text-[var(--ink-1)]">{brl.format(perf.gmvMonth)}</p>
           </div>
-          <div className="text-right">
-            <p className="text-[10px] font-bold uppercase text-[var(--ink-3)]">Hoje</p>
-            <p className="mt-1 text-lg font-bold tabular text-[var(--ink-1)]">{brl.format(perf.gmvToday)}</p>
-            <p className={cn("text-[10px] font-medium tabular", todayColor)}>
-              {plainPct(perf.todayVsYesterday)} de ontem
-            </p>
-          </div>
-        </div>
+        ) : (
+          <>
+            <div className="flex items-end justify-between gap-4 border-y border-[var(--surface-2)] py-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase text-[var(--ink-3)]">
+                  Vendas pagas · {periodLabel(period, perf)}
+                </p>
+                <p className="mt-1 text-2xl font-bold tabular text-[var(--ink-1)]">{brl.format(perf.paid)}</p>
+                <p className="mt-0.5 text-[10px] tabular text-[var(--ink-3)]">GMV total {brl.format(perf.placed)}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-[10px] font-bold uppercase text-[var(--ink-3)]">{formatBrDate(perf.range.end).slice(0, 5)}</p>
+                <p className="mt-1 text-lg font-bold tabular text-[var(--ink-1)]">{brl.format(perf.lastDayPaid)}</p>
+                <p
+                  className={cn(
+                    "text-[10px] font-medium tabular",
+                    perf.lastDayVsPrev == null ? "text-[var(--ink-3)]" : toneTextClass(todayTone(perf.lastDayVsPrev)),
+                  )}
+                >
+                  {perf.lastDayVsPrev == null ? "sem dia anterior" : `${plainPct(perf.lastDayVsPrev)} do dia anterior`}
+                </p>
+              </div>
+            </div>
 
-        <div className="grid grid-cols-3 gap-3">
-          <MiniStat label="7 dias" value={brl.format(perf.gmv7d)} />
-          <MiniStat label="Mesmo período mês ant." value={brl.format(perf.gmvPrevSamePeriod)} />
-          <MiniStat label="Mês anterior" value={brl.format(perf.gmvPrevMonthTotal)} />
-        </div>
+            <div className="grid grid-cols-3 gap-3">
+              <MiniStat label="Pedidos pagos" value={perf.ordersPaid.toLocaleString("pt-BR")} />
+              <MiniStat label="Ticket médio" value={brl.format(perf.avgTicketPaid)} />
+              <MiniStat label="Período anterior" value={perf.prevPaid != null ? brl.format(perf.prevPaid) : "—"} />
+            </div>
 
-        <div className="rounded-lg bg-[var(--surface-2)] p-3">
-          <p className="mb-2 flex items-center gap-1.5 text-[10px] font-bold uppercase text-[var(--ink-3)]">
-            <Megaphone className="h-3 w-3" />
-            Ads
-          </p>
-          <div className="grid grid-cols-4 gap-2">
-            <MiniStat label="Invest." value={brl.format(perf.adsSpend)} />
-            <MiniStat label="ROAS" value={`${ratio(perf.roas)}x`} />
-            <MiniStat label="ACOS" value={plainPct(perf.acos)} />
-            <MiniStat label="TACOS" value={plainPct(perf.tacos)} />
-          </div>
-        </div>
+            <div className="rounded-lg bg-[var(--surface-2)] p-3">
+              <p className="mb-2 flex items-center gap-1.5 text-[10px] font-bold uppercase text-[var(--ink-3)]">
+                <Megaphone className="h-3 w-3" />
+                Ads
+              </p>
+              {perf.ads ? (
+                <div className="grid grid-cols-4 gap-2">
+                  <MiniStat label="Invest." value={brl.format(perf.ads.spend)} />
+                  <MiniStat label="ROAS" value={`${ratio(perf.ads.roas)}x`} />
+                  <MiniStat label="ACOS" value={plainPct(perf.ads.acos)} />
+                  <MiniStat label="TACOS" value={perf.ads.tacos != null ? plainPct(perf.ads.tacos) : "—"} />
+                </div>
+              ) : (
+                <p className="text-[11px] text-[var(--ink-3)]">
+                  {perf.adsHint
+                    ? `Relatório de Ads de ${formatBrDate(perf.adsHint.start)} a ${formatBrDate(perf.adsHint.end)} não cabe neste período — escolha "Período" com essas datas para ver.`
+                    : "Sem relatório de anúncios dentro deste período."}
+                </p>
+              )}
+            </div>
+            <StaleBadge asOf={perf.asOf} />
+          </>
+        )}
       </CardContent>
     </Card>
   );
@@ -300,3 +421,4 @@ function MiniStat({ label, value }: { label: string; value: string }) {
     </div>
   );
 }
+

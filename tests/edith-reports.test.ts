@@ -109,52 +109,77 @@ describe("buildChurnReport", () => {
   });
 });
 
-describe("buildPerformanceReport", () => {
-  const { buildPerformanceReport } = require("../src/lib/edith.server");
+describe("buildRealPerformanceReport (dados reais das planilhas)", () => {
+  const { buildRealPerformanceReport } = require("../src/lib/edith.server");
   const accounts = [
     { id: "a1", account_name: "Loja Um", status: "active", clients: { name: "Cliente A" } },
     { id: "a2", account_name: "Loja Dois", status: "active", clients: { name: "Cliente A" } },
     { id: "a3", account_name: "Loja Três", status: "inactive", clients: { name: "Cliente B" } },
   ];
-  const now = new Date("2026-11-26T15:00:00Z");
+  // a1: 14 dias de 1 a 14/10; a2: 14 dias com vendas menores; a3: sem planilha.
+  const rows = (id: string, valor: number) => {
+    const out: any[] = [];
+    for (let i = 1; i <= 14; i++) {
+      const date = `2026-10-${String(i).padStart(2, "0")}`;
+      out.push({ metric_date: date, basis: "paid", sales: valor, orders: 10, visitors: 100, cancelled_orders: 0 });
+      out.push({ metric_date: date, basis: "placed", sales: valor * 1.2, orders: 12, visitors: 100, cancelled_orders: 2 });
+    }
+    return out;
+  };
+  const data = {
+    daily: { a1: rows("a1", 1000), a2: rows("a2", 500) },
+    summaries: {},
+    adsPeriods: {},
+  };
 
-  test("sempre marcado como simulado enquanto não há dado real", () => {
-    const r = buildPerformanceReport(accounts, "summary", {}, now);
-    expect(r.data_is_test).toBe(true);
-    expect(r.source).toBe("simulado");
-    expect(r.data_notice).toContain("SIMULADOS");
+  test("é dado real, sem aviso de simulado, e diz que conta sem planilha não tem número", () => {
+    const r = buildRealPerformanceReport(accounts, data, "summary", {});
+    expect(r.data_is_test).toBe(false);
+    expect(JSON.stringify(r)).not.toContain("simulado");
+    expect(r.accounts_without_data).toEqual(["Loja Três"]);
+    expect(r.summary.accounts_with_data).toBe(2);
+    expect(r.data_notice).toContain("NUNCA invente");
   });
 
-  test("totais batem com a soma das contas", () => {
-    const r = buildPerformanceReport(accounts, "by_account", {}, now);
-    const soma = r.accounts.reduce((s: number, a: any) => s + a.gmv_month, 0);
-    expect(Math.abs(r.summary.gmv_month - soma)).toBeLessThan(0.05);
-    expect(r.summary.accounts).toBe(3);
-    expect(r.summary.active_accounts).toBe(2);
+  test("totais batem com a soma das contas; pago é o principal", () => {
+    const r = buildRealPerformanceReport(accounts, data, "by_account", { period: "7d" });
+    const soma = r.accounts.reduce((s: number, a: any) => s + a.sales_paid, 0);
+    expect(r.summary.sales_paid).toBe(soma);
+    expect(r.summary.sales_paid).toBe(7 * 1000 + 7 * 500);
+    expect(r.summary.gmv_total).toBe(r2(7 * 1200 + 7 * 600));
+    expect(r.accounts[0].account_name).toBe("Loja Um"); // ordenado por vendas pagas
+    expect(r.accounts[0].data_until).toBe("2026-10-14");
   });
 
-  test("é estável entre chamadas e ordenado por GMV", () => {
-    const a = buildPerformanceReport(accounts, "by_account", {}, now);
-    const b = buildPerformanceReport(accounts, "by_account", {}, now);
-    expect(a).toEqual(b);
-    const g = a.accounts.map((x: any) => x.gmv_month);
-    expect(g).toEqual([...g].sort((x: number, y: number) => y - x));
+  test("sem período anterior com dados: growth é null, não zero nem inventado", () => {
+    const r = buildRealPerformanceReport(accounts, data, "by_account", { period: "30d" });
+    expect(r.summary.growth).toBeNull();
+    expect(r.accounts[0].growth).toBeNull();
+    expect(r.accounts[0].ads).toBeNull();
   });
 
-  test("filtros e detalhe", () => {
-    const r = buildPerformanceReport(accounts, "by_account", { client_name: "cliente b", include_detail: true }, now);
+  test("período à mão exige as duas datas", () => {
+    const r = buildRealPerformanceReport(accounts, data, "by_account", { period: "custom", start_date: "2026-10-01", end_date: "2026-10-03" });
+    expect(r.accounts[0].sales_paid).toBe(3000);
+  });
+
+  test("filtros e detalhe de uma conta só", () => {
+    const r = buildRealPerformanceReport(accounts, data, "by_account", { client_name: "cliente a", account_name: "loja dois", include_detail: true, period: "7d" });
     expect(r.accounts.length).toBe(1);
-    expect(r.accounts[0].account_name).toBe("Loja Três");
-    expect(r.accounts[0].detail.topProducts.length).toBeGreaterThan(0);
+    expect(r.accounts[0].detail.daily_paid.length).toBe(7);
   });
 
   test("detalhe de várias contas é recusado (resposta enorme)", () => {
-    const r = buildPerformanceReport(accounts, "by_account", { include_detail: true }, now);
+    const r = buildRealPerformanceReport(accounts, data, "by_account", { include_detail: true });
     expect(r.accounts.every((a: any) => a.detail === undefined)).toBe(true);
     expect(r.detail_note).toContain("account_name");
     expect(JSON.stringify(r).length).toBeLessThan(8000);
   });
 });
+
+function r2(n: number) {
+  return Math.round(n * 100) / 100;
+}
 
 describe("list_records", () => {
   const { buildListRecordsQuery, READABLE_TABLES } = require("../src/lib/edith.server");

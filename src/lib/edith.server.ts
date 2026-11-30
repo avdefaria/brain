@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { isRateLimited } from "./rate-limit.server";
-import { getSaoPauloMonthInfo, mockAccountDetail, mockPerformance, ATTENTION_DROP_THRESHOLD } from "./performance-mock";
+import {
+  ATTENTION_DROP,
+  buildDailyPoints,
+  computePerformance,
+  type AdsPeriodIn,
+  type DailyIn,
+  type SummaryIn,
+} from "./performance-real";
 
 // Endpoint dedicado pra Edith (agente "CEO"/orquestrador, roda no Telegram numa
 // VPS externa) ler e agir sobre dados do Brain, sem precisar mais passar pela
@@ -929,22 +936,24 @@ async function handleChurnAnalysis(supabaseUrl: string, serviceRoleKey: string):
 }
 
 // ---------------------------------------------------------------------------
-// Performance (Gestão de Entregas > Performance).
-// ATENÇÃO: ainda NÃO existe dado real de GMV/Ads (nem planilha, nem API da
-// Shopee). Os números vêm do mesmo gerador de exemplo que a tela usa e saem
-// SEMPRE marcados como simulados. Quando houver dado real, trocar a origem aqui
-// e mudar PERFORMANCE_IS_SIMULATED para false.
+// Performance (Gestão de Entregas > Performance): dados REAIS das planilhas do
+// Seller Center importadas para o Brain. Conta sem planilha NÃO recebe número
+// inventado: entra em accounts_without_data. O número principal é o PAGO; o GMV
+// total (pedidos feitos) vai ao lado.
 // ---------------------------------------------------------------------------
 
-const PERFORMANCE_IS_SIMULATED = true;
-const PERFORMANCE_NOTICE =
-  "ATENÇÃO: estes números de performance são SIMULADOS (dados de exemplo gerados pelo Brain). NÃO vêm da Shopee nem de planilha. Apresente-os normalmente, mas comece com '⚠️ dados simulados' e avise o Alan que ainda não são reais. As contas (nomes) são reais; os valores não.";
-
-const performanceParamsSchema = z.object({
-  client_name: z.string().trim().min(1).optional(),
-  account_name: z.string().trim().min(1).optional(),
-  include_detail: z.boolean().optional(),
-});
+const performanceParamsSchema = z
+  .object({
+    client_name: z.string().trim().min(1).optional(),
+    account_name: z.string().trim().min(1).optional(),
+    include_detail: z.boolean().optional(),
+    period: z.enum(["today", "7d", "30d", "custom"]).optional(),
+    start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  })
+  .refine((v) => v.period !== "custom" || (!!v.start_date && !!v.end_date), {
+    message: 'period "custom" exige start_date e end_date (AAAA-MM-DD).',
+  });
 
 export type PerfAccountRow = {
   id: string;
@@ -953,17 +962,35 @@ export type PerfAccountRow = {
   clients: { name: string | null } | null;
 };
 
+export type PerfData = {
+  daily: Record<string, DailyIn[]>;
+  summaries: Record<string, SummaryIn[]>;
+  adsPeriods: Record<string, AdsPeriodIn[]>;
+  // Só quando include_detail e uma conta.
+  products?: { period_start: string; period_end: string; rank: number | null; item_id: string; product_name: string | null; sales: number | null; units: number | null }[];
+  adItems?: { period_start: string; period_end: string; ad_name: string | null; spend: number | null; gmv: number | null; roas: number | null }[];
+};
+
 const r2 = (n: number) => Math.round(n * 100) / 100;
+const r4 = (n: number) => Math.round(n * 10_000) / 10_000;
 
-export function buildPerformanceReport(
+export function buildRealPerformanceReport(
   accounts: PerfAccountRow[],
+  data: PerfData,
   mode: "summary" | "by_account",
-  filters: { client_name?: string | undefined; account_name?: string | undefined; include_detail?: boolean | undefined } = {},
-  now: Date = new Date(),
+  filters: {
+    client_name?: string | undefined;
+    account_name?: string | undefined;
+    include_detail?: boolean | undefined;
+    period?: "today" | "7d" | "30d" | "custom" | undefined;
+    start_date?: string | undefined;
+    end_date?: string | undefined;
+  } = {},
 ) {
-  const { day, month, year } = getSaoPauloMonthInfo(now);
+  const preset = filters.period ?? "30d";
+  const custom = preset === "custom" && filters.start_date && filters.end_date ? { start: filters.start_date, end: filters.end_date } : null;
 
-  const rows = accounts
+  const selected = accounts
     .map((a) => ({
       account_id: a.id,
       account_name: a.account_name ?? a.clients?.name ?? "Sem nome",
@@ -971,82 +998,139 @@ export function buildPerformanceReport(
       status: a.status,
     }))
     .filter((a) => !filters.client_name || a.client_name.toLowerCase() === filters.client_name.toLowerCase())
-    .filter((a) => !filters.account_name || a.account_name.toLowerCase() === filters.account_name.toLowerCase())
-    .map((a) => ({ ...a, perf: mockPerformance(a.account_id, day) }))
-    .sort((x, y) => y.perf.gmvMonth - x.perf.gmvMonth);
+    .filter((a) => !filters.account_name || a.account_name.toLowerCase() === filters.account_name.toLowerCase());
+
+  const computed = selected.map((a) => ({
+    ...a,
+    perf: computePerformance(data.daily[a.account_id] ?? [], data.summaries[a.account_id] ?? [], data.adsPeriods[a.account_id] ?? [], preset, custom),
+  }));
+  const rows = computed
+    .filter((r): r is typeof r & { perf: NonNullable<typeof r.perf> } => r.perf != null)
+    .sort((x, y) => y.perf.paid - x.perf.paid);
+  const without = computed.filter((r) => r.perf == null).map((r) => r.account_name);
 
   const sum = (pick: (p: (typeof rows)[number]["perf"]) => number) => rows.reduce((acc, r) => acc + pick(r.perf), 0);
-  const gmvMonth = sum((p) => p.gmvMonth);
-  const gmvPrevSame = sum((p) => p.gmvPrevSamePeriod);
-  const adsSpend = sum((p) => p.adsSpend);
-  const adsRevenue = sum((p) => p.adsRevenue);
+  const comparable = rows.filter((r) => r.perf.prevPaid != null);
+  const prevPaid = comparable.reduce((a, r) => a + (r.perf.prevPaid ?? 0), 0);
+  const comparablePaid = comparable.reduce((a, r) => a + r.perf.paid, 0);
+  const withAds = rows.filter((r) => r.perf.ads);
+  const adsSpend = withAds.reduce((a, r) => a + r.perf.ads!.spend, 0);
+  const adsRevenue = withAds.reduce((a, r) => a + r.perf.ads!.revenue, 0);
 
   const meta = {
-    data_is_test: PERFORMANCE_IS_SIMULATED,
-    source: PERFORMANCE_IS_SIMULATED ? "simulado" : "real",
-    data_notice: PERFORMANCE_IS_SIMULATED ? PERFORMANCE_NOTICE : null,
-    period: { month, year, days_elapsed: day },
-    units: "valores em R$; growth/today_vs_yesterday/acos/tacos são frações (0.2 = 20%); roas é razão (4 = R$4 de venda por R$1 em Ads)",
+    data_is_test: false,
+    source: "planilhas do Seller Center importadas no Brain (dados reais)",
+    data_notice:
+      "Dados reais das planilhas. Cada conta tem a sua data_until (último dia importado): 'hoje' e '30 dias' são contados a partir dela, não do dia de hoje. Se data_until for antiga, avise o Alan que a planilha está desatualizada. O número principal é o PAGO (sales_paid); gmv_total é o de pedidos feitos (inclui cancelados e não pagos). Contas sem planilha estão em accounts_without_data: NUNCA invente números para elas.",
+    period: { preset, ...(custom ? { start: custom.start, end: custom.end } : {}) },
+    units: "valores em R$; growth/acos/tacos/cancel_rate são frações (0.2 = 20%); roas é razão (4 = R$4 de venda por R$1 em Ads)",
     definitions: {
-      gmv: "pedidos pagos, independente de cancelados depois",
-      growth: "GMV do mês até hoje contra o mesmo intervalo de dias do mês anterior",
-      attention: `loja com queda de GMV de ${Math.abs(ATTENTION_DROP_THRESHOLD) * 100}% ou mais (regra provisória)`,
-      roas: "receita de Ads / gasto em Ads",
+      sales_paid: "vendas de pedidos pagos no período (número principal)",
+      gmv_total: "vendas de pedidos feitos no período, inclui cancelados e não pagos",
+      growth: "vendas pagas contra o período imediatamente anterior de mesmo tamanho; null se o período anterior não tem dados completos",
+      attention: `queda de vendas pagas de ${Math.abs(ATTENTION_DROP) * 100}% ou mais contra o período anterior (regra provisória)`,
+      roas: "receita de Ads / gasto em Ads; a receita é de vendas pagas via anúncios quando disponível",
       acos: "gasto em Ads / receita de Ads (menor é melhor)",
-      tacos: "gasto em Ads / GMV total (menor é melhor)",
+      tacos: "gasto em Ads / vendas pagas totais (menor é melhor)",
+      ads: "o relatório de anúncios é um total do período e só entra se couber inteiro no período escolhido; senão ads=null e ads_report_available mostra o relatório existente",
     },
   };
 
   const summary = {
-    accounts: rows.length,
-    active_accounts: rows.filter((r) => r.status === "active").length,
-    growing_accounts: rows.filter((r) => r.perf.growth > 0).length,
+    accounts_selected: selected.length,
+    accounts_with_data: rows.length,
     attention_accounts: rows.filter((r) => r.perf.attention).length,
-    gmv_today: r2(sum((p) => p.gmvToday)),
-    gmv_yesterday: r2(sum((p) => p.gmvYesterday)),
-    gmv_month: r2(gmvMonth),
-    gmv_prev_month_same_period: r2(gmvPrevSame),
-    gmv_prev_month_total: r2(sum((p) => p.gmvPrevMonthTotal)),
-    growth: gmvPrevSame > 0 ? Math.round((gmvMonth / gmvPrevSame - 1) * 10_000) / 10_000 : 0,
-    ads_spend: r2(adsSpend),
-    roas: adsSpend > 0 ? r2(adsRevenue / adsSpend) : 0,
-    acos: adsRevenue > 0 ? Math.round((adsSpend / adsRevenue) * 10_000) / 10_000 : 0,
+    sales_paid: r2(sum((p) => p.paid)),
+    gmv_total: r2(sum((p) => p.placed)),
+    orders_paid: sum((p) => p.ordersPaid),
+    growth: comparable.length > 0 && prevPaid > 0 ? r4(comparablePaid / prevPaid - 1) : null,
+    accounts_with_comparison: comparable.length,
+    ads_spend: withAds.length > 0 ? r2(adsSpend) : null,
+    roas: withAds.length > 0 && adsSpend > 0 ? r2(adsRevenue / adsSpend) : null,
+    acos: withAds.length > 0 && adsRevenue > 0 ? r4(adsSpend / adsRevenue) : null,
+    accounts_with_ads: withAds.length,
   };
 
-  if (mode === "summary") return { ...meta, summary };
+  if (mode === "summary") return { ...meta, summary, accounts_without_data: without };
+
+  const detailFor = (r: (typeof rows)[number]) => {
+    const points = buildDailyPoints(data.daily[r.account_id] ?? [], r.perf).slice(-31);
+    const productsAll = (data.products ?? []).filter((p) => p.period_start <= r.perf.range.end && p.period_end >= r.perf.range.start);
+    const lastProd = productsAll.reduce<string>((m, p) => (p.period_end > m ? p.period_end : m), "");
+    const topProducts = productsAll
+      .filter((p) => p.period_end === lastProd)
+      .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99))
+      .slice(0, 5)
+      .map((p) => ({ item_id: p.item_id, product: p.product_name, sales_paid: r2(p.sales ?? 0), units: p.units }));
+    const topAds = r.perf.ads
+      ? (data.adItems ?? [])
+          .filter((a) => r.perf.ads && a.period_start >= r.perf.ads.periodStart && a.period_end <= r.perf.ads.periodEnd)
+          .sort((a, b) => (b.spend ?? 0) - (a.spend ?? 0))
+          .slice(0, 5)
+          .map((a) => ({ ad: a.ad_name, spend: r2(a.spend ?? 0), gmv: r2(a.gmv ?? 0), roas: a.roas }))
+      : [];
+    return {
+      daily_paid: points.map((d) => ({ date: d.date, sales_paid: r2(d.sales), orders_paid: d.orders })),
+      top_products_cards: topProducts,
+      top_ads_by_spend: topAds,
+    };
+  };
 
   return {
     ...meta,
     summary,
+    accounts_without_data: without,
     accounts: rows.map((r) => ({
       account_id: r.account_id,
       account_name: r.account_name,
       client_name: r.client_name,
       status: r.status,
-      platform: r.perf.platform,
-      gmv_today: r2(r.perf.gmvToday),
-      gmv_yesterday: r2(r.perf.gmvYesterday),
-      today_vs_yesterday: Math.round(r.perf.todayVsYesterday * 10_000) / 10_000,
-      gmv_7d: r2(r.perf.gmv7d),
-      gmv_month: r2(r.perf.gmvMonth),
-      gmv_prev_month_same_period: r2(r.perf.gmvPrevSamePeriod),
-      gmv_prev_month_total: r2(r.perf.gmvPrevMonthTotal),
-      growth: Math.round(r.perf.growth * 10_000) / 10_000,
-      ads_spend: r2(r.perf.adsSpend),
-      ads_revenue: r2(r.perf.adsRevenue),
-      roas: r2(r.perf.roas),
-      acos: Math.round(r.perf.acos * 10_000) / 10_000,
-      tacos: Math.round(r.perf.tacos * 10_000) / 10_000,
+      data_until: r.perf.asOf,
+      period: { start: r.perf.range.start, end: r.perf.range.end, days: r.perf.days },
+      sales_paid: r2(r.perf.paid),
+      gmv_total: r2(r.perf.placed),
+      previous_period_paid: r.perf.prevPaid != null ? r2(r.perf.prevPaid) : null,
+      growth: r.perf.growth != null ? r4(r.perf.growth) : null,
+      last_day_paid: r2(r.perf.lastDayPaid),
+      last_day_vs_previous: r.perf.lastDayVsPrev != null ? r4(r.perf.lastDayVsPrev) : null,
+      orders_paid: r.perf.ordersPaid,
+      avg_ticket_paid: r2(r.perf.avgTicketPaid),
+      cancel_rate: r.perf.cancelRate != null ? r4(r.perf.cancelRate) : null,
+      ads: r.perf.ads
+        ? {
+            spend: r2(r.perf.ads.spend),
+            revenue: r2(r.perf.ads.revenue),
+            revenue_basis: r.perf.ads.revenueBasis,
+            roas: r2(r.perf.ads.roas),
+            acos: r4(r.perf.ads.acos),
+            tacos: r.perf.ads.tacos != null ? r4(r.perf.ads.tacos) : null,
+          }
+        : null,
+      ads_report_available: !r.perf.ads && r.perf.adsHint ? r.perf.adsHint : null,
       attention: r.perf.attention,
-      // Detalhe (produtos, Ads por produto, série diária) é pesado: só para UMA conta
-      // por vez, senão a resposta passa de 60 mil caracteres e gasta a cota da Edith.
-      ...(filters.include_detail && rows.length === 1 ? { detail: mockAccountDetail(r.account_id, day, month) } : {}),
+      // Detalhe (série diária, produtos, anúncios) é pesado: só para UMA conta por vez,
+      // senão a resposta gasta a cota da Edith à toa.
+      ...(filters.include_detail && rows.length === 1 ? { detail: detailFor(r) } : {}),
     })),
     ...(filters.include_detail && rows.length !== 1
-      ? { detail_note: "include_detail só funciona para uma conta por vez: informe account_name (ou client_name com uma única conta)." }
+      ? { detail_note: "include_detail só funciona para uma conta por vez: informe account_name (ou client_name com uma única conta com dados)." }
       : {}),
   };
 }
+
+async function fetchAllRest<T>(supabaseUrl: string, serviceRoleKey: string, path: string): Promise<T[]> {
+  const out: T[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const res = await postgrest(supabaseUrl, serviceRoleKey, `${path}${path.includes("?") ? "&" : "?"}limit=1000&offset=${offset}`);
+    if (!res.ok) throw new Error(`Falha ao consultar ${path.split("?")[0]}: ${res.status}`);
+    const rows = (await res.json()) as T[];
+    out.push(...rows);
+    if (rows.length < 1000) break;
+  }
+  return out;
+}
+
+const numOrNull = (v: unknown) => (v == null ? null : Number(v));
 
 async function handlePerformance(
   supabaseUrl: string,
@@ -1061,7 +1145,55 @@ async function handlePerformance(
   const res = await postgrest(supabaseUrl, serviceRoleKey, "/accounts?select=id,account_name,status,clients(name)&order=account_name");
   if (!res.ok) return json({ error: "Erro ao consultar contas." }, 502);
   const accounts: PerfAccountRow[] = await res.json();
-  return json(buildPerformanceReport(accounts, mode, parsed.data), 200);
+
+  const f = parsed.data;
+  const wanted = accounts.filter(
+    (a) =>
+      (!f.client_name || (a.clients?.name ?? "").toLowerCase() === f.client_name.toLowerCase()) &&
+      (!f.account_name || (a.account_name ?? a.clients?.name ?? "").toLowerCase() === f.account_name.toLowerCase()),
+  );
+  if (wanted.length === 0) return json(buildRealPerformanceReport([], { daily: {}, summaries: {}, adsPeriods: {} }, mode, f), 200);
+  const ids = `in.(${wanted.map((a) => a.id).join(",")})`;
+
+  const group = <T extends { account_id: string }>(rows: T[]) => {
+    const out: Record<string, T[]> = {};
+    for (const r of rows) (out[r.account_id] ??= []).push(r);
+    return out;
+  };
+  const [dailyRaw, summariesRaw, adsRaw] = await Promise.all([
+    fetchAllRest<any>(supabaseUrl, serviceRoleKey, `/shop_daily_metrics?select=account_id,metric_date,basis,sales,orders,visitors,cancelled_orders&account_id=${ids}&order=account_id,metric_date,basis`),
+    fetchAllRest<any>(supabaseUrl, serviceRoleKey, `/shop_period_summaries?select=account_id,period_start,period_end,basis,sales,sales_ads&account_id=${ids}&order=account_id,period_start,basis`),
+    fetchAllRest<any>(supabaseUrl, serviceRoleKey, `/shopee_ads_items?select=id,account_id,period_start,period_end,spend,gmv,ad_name,roas&account_id=${ids}&order=id`),
+  ]);
+
+  const adsAgg = new Map<string, { account_id: string } & AdsPeriodIn>();
+  for (const a of adsRaw) {
+    const key = `${a.account_id}|${a.period_start}|${a.period_end}`;
+    const cur = adsAgg.get(key) ?? { account_id: a.account_id, period_start: a.period_start, period_end: a.period_end, spend: 0, gmv: 0, items: 0 };
+    cur.spend += Number(a.spend ?? 0);
+    cur.gmv += Number(a.gmv ?? 0);
+    cur.items += 1;
+    adsAgg.set(key, cur);
+  }
+
+  const data: PerfData = {
+    daily: group(dailyRaw.map((r) => ({ account_id: r.account_id as string, metric_date: r.metric_date, basis: r.basis, sales: numOrNull(r.sales), orders: numOrNull(r.orders), visitors: numOrNull(r.visitors), cancelled_orders: numOrNull(r.cancelled_orders) }))) as Record<string, DailyIn[]>,
+    summaries: group(summariesRaw.map((r) => ({ account_id: r.account_id as string, period_start: r.period_start, period_end: r.period_end, basis: r.basis, sales: numOrNull(r.sales), sales_ads: numOrNull(r.sales_ads) }))) as Record<string, SummaryIn[]>,
+    adsPeriods: group([...adsAgg.values()]) as Record<string, AdsPeriodIn[]>,
+  };
+
+  // Detalhe só para uma conta: produtos (pago, cards) e anúncios.
+  if (mode === "by_account" && f.include_detail && wanted.length === 1) {
+    const only = wanted[0]!.id;
+    const [prod, adItems] = await Promise.all([
+      fetchAllRest<any>(supabaseUrl, serviceRoleKey, `/shop_product_metrics?select=period_start,period_end,rank,item_id,product_name,sales,units&account_id=eq.${only}&basis=eq.paid&source=eq.card&order=period_end,rank`),
+      fetchAllRest<any>(supabaseUrl, serviceRoleKey, `/shopee_ads_items?select=period_start,period_end,ad_name,spend,gmv,roas&account_id=eq.${only}&order=spend.desc.nullslast`),
+    ]);
+    data.products = prod.map((p) => ({ ...p, sales: numOrNull(p.sales), units: numOrNull(p.units) }));
+    data.adItems = adItems.map((a) => ({ ...a, spend: numOrNull(a.spend), gmv: numOrNull(a.gmv), roas: numOrNull(a.roas) }));
+  }
+
+  return json(buildRealPerformanceReport(accounts, data, mode, f), 200);
 }
 
 // ---------------------------------------------------------------------------
