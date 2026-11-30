@@ -16,4 +16,7 @@ services:
       SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
       SOFIA_API_KEY: ${SOFIA_API_KEY}
       EDITH_API_KEY: ${EDITH_API_KEY}
+      # Ligação com o script do Google que lê as planilhas do Drive (botão Atualizar).
+      GOOGLE_SYNC_URL: ${GOOGLE_SYNC_URL:-}
+      GOOGLE_SYNC_KEY: ${GOOGLE_SYNC_KEY:-}
     restart: unless-stopped

@@ -24,6 +24,8 @@ export type ImportResult = {
   period_end: string | null;
   rows: number;
   warnings: string[];
+  // Erro passageiro (banco/rede): vale tentar de novo depois, sem arquivar o arquivo.
+  transient?: boolean;
 };
 
 type AccountRow = {
@@ -279,8 +281,8 @@ export async function importShopeeFile(args: {
       return existingId ?? "";
     }
   };
-  const fail = async (message: string, accountId: string | null = null): Promise<ImportResult> => {
-    const r = { ...base, status: "erro" as const, message };
+  const fail = async (message: string, accountId: string | null = null, transient = false): Promise<ImportResult> => {
+    const r = { ...base, status: "erro" as const, message, ...(transient ? { transient: true } : {}) };
     await logImport(r, accountId);
     return r;
   };
@@ -302,7 +304,7 @@ export async function importShopeeFile(args: {
 
   // Conta pela pasta.
   const cres = await rest(db, "/clients?select=id,name,accounts(id,account_name,shopee_username,shopee_shop_id)&limit=5000");
-  if (!cres.ok) return fail("Não consegui consultar os clientes do Brain.");
+  if (!cres.ok) return fail("Não consegui consultar os clientes do Brain.", null, true);
   const resolved = resolveAccountByFolder(args.folderName, (await cres.json()) as ClientRow[]);
   if (!resolved.ok) return fail(resolved.message);
   const { account, clientName } = resolved;
@@ -352,7 +354,7 @@ export async function importShopeeFile(args: {
     return done;
   } catch (e) {
     console.error("[shopee-import] falha ao gravar:", e);
-    const failed: ImportResult = { ...base, status: "erro", message: `Falha ao gravar no banco: ${(e as Error).message}` };
+    const failed: ImportResult = { ...base, status: "erro", message: `Falha ao gravar no banco: ${(e as Error).message}`, transient: true };
     await logImport(failed, account.id, importId);
     return failed;
   }

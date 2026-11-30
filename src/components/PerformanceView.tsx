@@ -1,13 +1,16 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { AlertTriangle, FileSpreadsheet, Loader2, Megaphone, ShoppingBag, TrendingDown, TrendingUp } from "lucide-react";
+import { AlertTriangle, FileSpreadsheet, Loader2, Megaphone, RefreshCw, ShoppingBag, TrendingDown, TrendingUp, X } from "lucide-react";
+import { toast } from "sonner";
 import { Card, CardContent } from "@/components/ui/card";
 import { PrivateText } from "@/components/PrivateText";
 import { PeriodFilter, usePeriodState, type PeriodState } from "@/components/PeriodFilter";
 import { cn } from "@/lib/utils";
 import { getPerformanceData } from "@/lib/performance.functions";
+import { syncShopeeSpreadsheets } from "@/lib/shopee-sync.functions";
+import { getMyModuleAccess } from "@/lib/module-access.functions";
 import {
   ATTENTION_DROP,
   computePerformance,
@@ -74,6 +77,26 @@ export function PerformanceView({ accounts }: PerformanceViewProps) {
     queryFn: () => fetchData(),
   });
   const [period, setPeriod] = usePeriodState();
+
+  // Botão Atualizar: traz as planilhas novas do Drive. O servidor confere a permissão;
+  // aqui só escondemos o botão de quem não é admin.
+  const queryClient = useQueryClient();
+  const fetchAccess = useServerFn(getMyModuleAccess);
+  const { data: access } = useQuery({ queryKey: ["my-module-access"], queryFn: () => fetchAccess() });
+  const syncFn = useServerFn(syncShopeeSpreadsheets);
+  const [syncResult, setSyncResult] = useState<Awaited<ReturnType<typeof syncShopeeSpreadsheets>> | null>(null);
+  const sync = useMutation({
+    mutationFn: () => syncFn(),
+    onSuccess: (r) => {
+      setSyncResult(r);
+      queryClient.invalidateQueries({ queryKey: ["performance-data"] });
+      queryClient.invalidateQueries({ queryKey: ["performance-detail"] });
+      if (r.found === 0) toast.info("Nenhuma planilha nova no Drive.");
+      else if (r.errors + r.pending === 0) toast.success(`${r.ok} ${r.ok === 1 ? "planilha importada" : "planilhas importadas"}.`);
+      else toast.warning(`${r.ok} importada(s), ${r.errors + r.pending} com problema. Veja os detalhes abaixo.`);
+    },
+    onError: (e: any) => toast.error(e?.message || "Não consegui atualizar as planilhas."),
+  });
 
   const rows = useMemo(() => {
     if (!data) return [];
@@ -159,12 +182,56 @@ export function PerformanceView({ accounts }: PerformanceViewProps) {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <PeriodFilter value={period} onChange={setPeriod} defaultCustom={defaultCustom} />
-        <p className="flex items-center gap-1.5 text-[11px] text-[var(--ink-3)]">
-          <FileSpreadsheet className="h-3.5 w-3.5" />
-          Planilhas do Seller Center
-          {data.lastImportAt ? ` · atualizado em ${formatDateTime(data.lastImportAt)}` : " · nenhuma importada ainda"}
-        </p>
+        <div className="flex items-center gap-3">
+          <p className="flex items-center gap-1.5 text-[11px] text-[var(--ink-3)]">
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            Planilhas do Seller Center
+            {data.lastImportAt ? ` · atualizado em ${formatDateTime(data.lastImportAt)}` : " · nenhuma importada ainda"}
+          </p>
+          {access?.isAdmin && (
+            <button
+              type="button"
+              onClick={() => sync.mutate()}
+              disabled={sync.isPending}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--line-2)] bg-[var(--surface-1)] px-3 text-[11px] font-bold text-[var(--ink-1)] transition-colors hover:bg-[var(--surface-3)] disabled:opacity-60"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", sync.isPending && "animate-spin")} />
+              {sync.isPending ? "Atualizando…" : "Atualizar"}
+            </button>
+          )}
+        </div>
       </div>
+
+      {syncResult && (
+        <div className="rounded-xl border border-[var(--line-1)] bg-[var(--surface-1)] p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <p className="text-xs font-bold text-[var(--ink-1)]">
+              {syncResult.found === 0
+                ? "Nenhuma planilha nova no Drive"
+                : `${syncResult.found} ${syncResult.found === 1 ? "arquivo" : "arquivos"} lido${syncResult.found === 1 ? "" : "s"}: ${syncResult.ok} importado${syncResult.ok === 1 ? "" : "s"}${syncResult.errors + syncResult.pending > 0 ? `, ${syncResult.errors + syncResult.pending} com problema` : ""}`}
+            </p>
+            <button type="button" onClick={() => setSyncResult(null)} aria-label="Fechar" className="text-[var(--ink-3)] hover:text-[var(--ink-1)]">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <ul className="space-y-1">
+            {syncResult.results.map((r, i) => (
+              <li key={i} className="flex items-start gap-2 text-[11px]">
+                <span className={cn("mt-0.5 shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold", r.status === "ok" ? "bg-[var(--success-tint)] text-[var(--success)]" : "bg-[var(--danger-tint)] text-[var(--danger)]")}>
+                  {r.status === "ok" ? "ok" : r.transient ? "tentar de novo" : "erro"}
+                </span>
+                <span className="text-[var(--ink-2)]">
+                  <strong>{r.folder_name || "—"}</strong> · {r.file_name} — {r.message}
+                  {r.warnings.length > 0 ? ` (${r.warnings.join(" ")})` : ""}
+                </span>
+              </li>
+            ))}
+            {syncResult.warnings.map((w, i) => (
+              <li key={`w${i}`} className="text-[11px] text-[var(--warning)]">{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {withData.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[var(--line-1)] bg-[var(--surface-1)] p-8 text-center">
