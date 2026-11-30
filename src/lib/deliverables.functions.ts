@@ -50,7 +50,10 @@ export const getDeliveriesByAccount = createServerFn({ method: "GET" })
           id,
           name,
           status,
-          health_score
+          health_score,
+          client_sales_channels (
+            sales_channels:sales_channel_id ( name )
+          )
         ),
         account_squads (
           squads (
@@ -123,6 +126,8 @@ export const getDeliveriesByAccount = createServerFn({ method: "GET" })
         status: acc.status || (acc.clients?.status && ['ativo', 'onboarding'].includes(acc.clients.status) ? 'active' : acc.clients?.status ? 'inactive' : 'active'),
         // Status do cliente (ciclo de vida) — a tela de entregas usa para separar ativos de inativos.
         clientStatus: acc.clients?.status ?? null,
+        // Canais de venda cadastrados no cliente (Shopee, Mercado Livre, Loja própria...).
+        channels: ((acc.clients?.client_sales_channels as any[]) || []).map((c: any) => c.sales_channels?.name).filter(Boolean) as string[],
         squads: acc.account_squads?.map((as: any) => as.squads).filter(Boolean) || [],
         contract: acc.contracts?.[0] || null,
         totalTasks: total,

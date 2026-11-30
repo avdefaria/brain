@@ -34,6 +34,19 @@ export function todayTone(todayVsYesterday: number): Tone {
 export const toneTextClass = (tone: Tone) =>
   tone === "up" ? "text-[var(--success)]" : tone === "down" ? "text-[var(--danger)]" : "text-[var(--ink-3)]";
 
+// Canais reais do cliente (cadastro). Sem canal cadastrado e com dados importados, os dados
+// são da Shopee; sem canal e sem dados, mostra "Sem canal" em vez de supor um.
+export function channelBadges(channels: string[] | undefined, hasShopeeData: boolean): string[] {
+  const list = [...(channels ?? [])];
+  if (hasShopeeData && !list.some((c) => /shopee/i.test(c))) list.push("Shopee");
+  return list.length > 0 ? list : ["Sem canal"];
+}
+
+// Sem canal cadastrado, não dá para afirmar que não vende na Shopee: trata como possível.
+export function sellsOnShopee(channels: string[] | undefined): boolean {
+  return !channels || channels.length === 0 || channels.some((c) => /shopee/i.test(c));
+}
+
 // Dados mais velhos que isto (dias, contando do último dia importado) ganham aviso.
 const STALE_AFTER_DAYS = 3;
 
@@ -306,10 +319,12 @@ function PerformanceCard({
               <PrivateText>{acc.name}</PrivateText>
             </h3>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 rounded bg-[var(--surface-3)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--ink-2)]">
-                <ShoppingBag className="h-3 w-3" />
-                Shopee
-              </span>
+              {channelBadges(acc.channels, !!perf).map((c) => (
+                <span key={c} className="inline-flex items-center gap-1 rounded bg-[var(--surface-3)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--ink-2)]">
+                  <ShoppingBag className="h-3 w-3" />
+                  {c}
+                </span>
+              ))}
               {acc.squads?.map((s: any) => (
                 <span
                   key={s.id}
@@ -342,10 +357,21 @@ function PerformanceCard({
 
         {!perf ? (
           <div className="rounded-lg border border-dashed border-[var(--line-1)] p-4 text-center">
-            <p className="text-sm font-bold text-[var(--ink-2)]">Sem planilhas importadas</p>
-            <p className="mt-1 text-[11px] text-[var(--ink-3)]">
-              Coloque as planilhas do Seller Center na pasta deste cliente no Drive.
-            </p>
+            {sellsOnShopee(acc.channels) ? (
+              <>
+                <p className="text-sm font-bold text-[var(--ink-2)]">Sem planilhas importadas</p>
+                <p className="mt-1 text-[11px] text-[var(--ink-3)]">
+                  Coloque as planilhas do Seller Center na pasta deste cliente no Drive.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm font-bold text-[var(--ink-2)]">Sem dados para {acc.channels.join(", ")}</p>
+                <p className="mt-1 text-[11px] text-[var(--ink-3)]">
+                  A importação de resultados só existe para a Shopee por enquanto.
+                </p>
+              </>
+            )}
           </div>
         ) : (
           <>

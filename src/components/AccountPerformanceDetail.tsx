@@ -22,6 +22,8 @@ import {
   DeltaBadge,
   StaleBadge,
   brl,
+  channelBadges,
+  sellsOnShopee,
   formatDateTime,
   periodLabel,
   plainPct,
@@ -46,6 +48,7 @@ interface AccountPerformanceDetailProps {
     client_id?: string | null;
     status?: string | null;
     squads?: { id: string; name: string; color?: string | null }[];
+    channels?: string[];
   };
 }
 
@@ -138,10 +141,12 @@ export function AccountPerformanceDetail({ acc }: AccountPerformanceDetailProps)
               <PrivateText>{acc.name}</PrivateText>
             </h1>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 rounded bg-[var(--surface-3)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--ink-2)]">
-                <ShoppingBag className="h-3 w-3" />
-                Shopee
-              </span>
+              {channelBadges(acc.channels, !!perf).map((c) => (
+                <span key={c} className="inline-flex items-center gap-1 rounded bg-[var(--surface-3)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--ink-2)]">
+                  <ShoppingBag className="h-3 w-3" />
+                  {c}
+                </span>
+              ))}
               {acc.squads?.map((s) => (
                 <span
                   key={s.id}
@@ -184,10 +189,19 @@ export function AccountPerformanceDetail({ acc }: AccountPerformanceDetailProps)
       ) : !perf ? (
         <div className="rounded-xl border border-dashed border-[var(--line-1)] bg-[var(--surface-1)] p-10 text-center">
           <FileSpreadsheet className="mx-auto mb-3 h-8 w-8 text-[var(--ink-3)]" />
-          <p className="text-sm font-bold text-[var(--ink-1)]">Sem planilhas importadas para esta conta</p>
-          <p className="mt-1 text-xs text-[var(--ink-3)]">
-            Coloque as planilhas do Seller Center na pasta do cliente no Drive e atualize.
-          </p>
+          {sellsOnShopee(acc.channels) ? (
+            <>
+              <p className="text-sm font-bold text-[var(--ink-1)]">Sem planilhas importadas para esta conta</p>
+              <p className="mt-1 text-xs text-[var(--ink-3)]">
+                Coloque as planilhas do Seller Center na pasta do cliente no Drive e atualize.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-bold text-[var(--ink-1)]">Sem dados para {acc.channels?.join(", ")}</p>
+              <p className="mt-1 text-xs text-[var(--ink-3)]">A importação de resultados só existe para a Shopee por enquanto.</p>
+            </>
+          )}
         </div>
       ) : (
         <>
