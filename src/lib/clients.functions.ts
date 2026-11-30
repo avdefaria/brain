@@ -675,3 +675,95 @@ export const createChurnReason = createServerFn({ method: "POST" })
     if (error) throw error;
     return reason;
   });
+// ---------------------------------------------------------------------------
+// Exclusão definitiva de cliente (usada para remover clientes de teste).
+// Todas as tabelas ligadas ao cliente têm ON DELETE CASCADE, então apagar o
+// cliente apaga junto contratos, recebíveis, tarefas, contas, chamadas etc.
+// Por isso: só admin, mostra o impacto antes e exige digitar o nome do cliente.
+// ---------------------------------------------------------------------------
+const CLIENT_DELETION_TABLES: { table: string; label: string }[] = [
+  { table: "contracts", label: "Contratos" },
+  { table: "receivables", label: "Recebíveis" },
+  { table: "tasks", label: "Tarefas" },
+  { table: "accounts", label: "Contas (lojas)" },
+  { table: "client_calls", label: "Chamados" },
+  { table: "health_score_surveys", label: "Pesquisas de Health Score" },
+  { table: "special_projects", label: "Projetos especiais" },
+];
+
+async function isAdminUser(context: { userId: string; supabase: any }): Promise<boolean> {
+  const { data: roleRow } = await context.supabase
+    .from("user_roles")
+    .select("role")
+    .eq("user_id", context.userId)
+    .maybeSingle();
+  return (roleRow as any)?.role === "admin";
+}
+
+export const getClientDeletionImpact = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: string) => z.string().uuid().parse(data))
+  .handler(async ({ data: clientId, context }) => {
+    const supabase = context.supabase as any;
+    const canDelete = await isAdminUser(context as any);
+    if (!canDelete) return { canDelete: false, items: [] as { label: string; count: number }[], paidReceivables: 0 };
+
+    const items: { label: string; count: number }[] = [];
+    for (const { table, label } of CLIENT_DELETION_TABLES) {
+      const { count, error } = await supabase
+        .from(table)
+        .select("id", { count: "exact", head: true })
+        .eq("client_id", clientId);
+      if (error) throw error;
+      if (count && count > 0) items.push({ label, count });
+    }
+
+    const { count: paid, error: paidError } = await supabase
+      .from("receivables")
+      .select("id", { count: "exact", head: true })
+      .eq("client_id", clientId)
+      .eq("status", "pago");
+    if (paidError) throw paidError;
+
+    return { canDelete: true, items, paidReceivables: paid || 0 };
+  });
+
+export const deleteClient = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: { id: string; confirmName: string }) =>
+    z.object({ id: z.string().uuid(), confirmName: z.string().min(1) }).parse(data),
+  )
+  .handler(async ({ data, context }) => {
+    const supabase = context.supabase as any;
+    if (!(await isAdminUser(context as any))) {
+      throw new Error("Apenas administradores podem excluir clientes.");
+    }
+
+    const { data: client, error: fetchError } = await supabase
+      .from("clients")
+      .select("id, name")
+      .eq("id", data.id)
+      .maybeSingle();
+    if (fetchError) throw fetchError;
+    if (!client) throw new Error("Cliente não encontrado.");
+
+    // A conferência do nome é refeita aqui: a tela não é a única barreira.
+    if (data.confirmName.trim().toLowerCase() !== String(client.name).trim().toLowerCase()) {
+      throw new Error("O nome digitado não confere com o do cliente.");
+    }
+
+    // .select() devolve as linhas apagadas: se a política de acesso (RLS)
+    // bloquear, o banco não dá erro, só apaga 0 linhas — sem isto pareceria
+    // que deu certo.
+    const { data: deleted, error } = await supabase
+      .from("clients")
+      .delete()
+      .eq("id", data.id)
+      .select("id");
+    if (error) throw error;
+    if (!deleted || deleted.length === 0) {
+      throw new Error("Não foi possível excluir: sem permissão no banco.");
+    }
+
+    return { success: true, name: client.name as string };
+  });
