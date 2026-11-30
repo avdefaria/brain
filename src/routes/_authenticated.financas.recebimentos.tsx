@@ -522,7 +522,7 @@ function RecebimentosPage() {
             <PopoverTrigger asChild>
               <Button variant="outline" className="h-10 px-4 rounded-full border-[var(--line-1)] bg-[var(--surface-1)] text-xs font-medium gap-2 hover:bg-[var(--surface-2)]">
                 <Calendar className="h-3.5 w-3.5 text-[var(--ink-3)]" />
-                {dateRange.from ? (dateRange.to ? <>{format(dateRange.from, "dd/MM/yy")} - {format(dateRange.to, "dd/MM/yy")}</> : format(dateRange.from, "dd/MM/yy")) : "Período"}
+                {dateRange.from ? (dateRange.to ? <>{format(dateRange.from, "dd/MM/yyyy")} - {format(dateRange.to, "dd/MM/yyyy")}</> : format(dateRange.from, "dd/MM/yyyy")) : "Período"}
               </Button>
             </PopoverTrigger>
             <PopoverContent className="w-auto p-0" align="end">
@@ -676,11 +676,11 @@ function RecebimentosPage() {
                       </Badge>
                     </TableCell>
                     <TableCell className="text-[var(--ink-1)] font-medium">
-                      {r.due_date ? format(new Date(r.due_date + 'T12:00:00'), "dd 'de' MMM", { locale: ptBR }) : "--"}
+                      {r.due_date ? format(new Date(r.due_date + 'T12:00:00'), "dd/MM/yyyy", { locale: ptBR }) : "--"}
                     </TableCell>
                     <TableCell className="text-[var(--ink-3)] text-xs">{r.installment_number ? `${r.installment_number}ª` : "Única"}</TableCell>
                     <TableCell className="font-bold text-[var(--ink-1)]">{formatCurrency(r.amount)}</TableCell>
-                    <TableCell><div className="flex flex-col gap-1 items-start">{getStatusBadge(r.status, r.due_date)}{r.status === 'pago' && r.paid_at ? (<span className="text-[10px] text-[var(--ink-3)]">Pago em {format(new Date(r.paid_at), 'dd/MM')}</span>) : null}</div></TableCell>
+                    <TableCell><div className="flex flex-col gap-1 items-start">{getStatusBadge(r.status, r.due_date)}{r.status === 'pago' && r.paid_at ? (<span className="text-[10px] text-[var(--ink-3)]">Pago em {format(new Date(r.paid_at), 'dd/MM/yyyy')}</span>) : null}</div></TableCell>
                     <TableCell className="text-right pr-6">
                       <div className="flex items-center justify-end gap-2">
                         {r.status === 'pendente' && (

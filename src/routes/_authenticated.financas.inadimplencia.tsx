@@ -207,7 +207,7 @@ function DelinquencyPage() {
             <PopoverTrigger asChild>
               <Button variant="outline" className="h-10 px-4 rounded-full border-[var(--line-1)] bg-[var(--surface-1)] text-xs font-medium gap-2 hover:bg-[var(--surface-2)]">
                 <CalendarIcon className="h-3.5 w-3.5 text-[var(--ink-3)]" />
-                {dateRange.from ? (dateRange.to ? <>{format(dateRange.from, "dd/MM/yy")} - {format(dateRange.to, "dd/MM/yy")}</> : format(dateRange.from, "dd/MM/yy")) : "Período"}
+                {dateRange.from ? (dateRange.to ? <>{format(dateRange.from, "dd/MM/yyyy")} - {format(dateRange.to, "dd/MM/yyyy")}</> : format(dateRange.from, "dd/MM/yyyy")) : "Período"}
               </Button>
             </PopoverTrigger>
             <PopoverContent className="w-auto p-0" align="end">
@@ -253,7 +253,7 @@ function DelinquencyPage() {
                       </div></TableCell>
                       <TableCell className="font-bold text-[var(--ink-1)]">{money(g.total)}</TableCell>
                       <TableCell className="text-[var(--ink-3)] text-xs">{g.count} {g.count === 1 ? "parcela" : "parcelas"}</TableCell>
-                      <TableCell className="text-[var(--ink-1)] font-medium">{g.oldest ? format(new Date(g.oldest + "T12:00:00"), "dd 'de' MMM", { locale: ptBR }) : "--"} <span className="text-[10px] text-[var(--ink-3)]">({g.max}d)</span></TableCell>
+                      <TableCell className="text-[var(--ink-1)] font-medium">{g.oldest ? format(new Date(g.oldest + "T12:00:00"), "dd/MM/yyyy", { locale: ptBR }) : "--"} <span className="text-[10px] text-[var(--ink-3)]">({g.max}d)</span></TableCell>
                       <TableCell><Badge className={`border-none rounded-full px-3 py-1 text-[10px] font-bold uppercase ${s.cls}`}>{s.label}</Badge></TableCell>
                       <TableCell className="text-right pr-6"><div className="flex items-center justify-end gap-2">
                         <Button variant="ghost" size="sm" className="h-8 rounded-full px-3 text-[10px] font-bold text-[var(--violet-500)] hover:bg-[var(--violet-500)]/10 gap-1" onClick={() => setExpanded(open ? null : g.id)}>
@@ -317,7 +317,7 @@ function DelinquencyPage() {
                     <TableCell className="pl-6 font-medium text-[var(--ink-1)]">{p.description}</TableCell>
                     <TableCell className="text-[var(--ink-3)]">{p.category?.name || "—"}</TableCell>
                     <TableCell className="font-bold text-[var(--ink-1)]">{money(Number(p.amount) || 0)}</TableCell>
-                    <TableCell className="text-[var(--ink-1)] font-medium">{p.due_date ? format(new Date(p.due_date + "T12:00:00"), "dd 'de' MMM", { locale: ptBR }) : "--"}</TableCell>
+                    <TableCell className="text-[var(--ink-1)] font-medium">{p.due_date ? format(new Date(p.due_date + "T12:00:00"), "dd/MM/yyyy", { locale: ptBR }) : "--"}</TableCell>
                     <TableCell className="text-[var(--ink-3)] text-xs">{daysLate(p.due_date)} dias</TableCell>
                     <TableCell><Badge className="bg-[var(--danger)]/10 text-[var(--danger)] border-none rounded-full px-3 py-1 text-[10px] font-bold uppercase">Atrasado</Badge></TableCell>
                     <TableCell className="text-right pr-6"><div className="flex items-center justify-end gap-2">

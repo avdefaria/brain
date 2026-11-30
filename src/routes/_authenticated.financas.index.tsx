@@ -570,7 +570,7 @@ function FinancesPage() {
                       </Badge>
                     </TableCell>
                     <TableCell className="text-[var(--ink-1)] font-medium">
-                      {r.due_date ? format(new Date(r.due_date + 'T12:00:00'), "dd 'de' MMM", { locale: ptBR }) : "--"}
+                      {r.due_date ? format(new Date(r.due_date + 'T12:00:00'), "dd/MM/yyyy", { locale: ptBR }) : "--"}
                     </TableCell>
                     <TableCell className="text-[var(--ink-3)] text-xs">
                       {r.installment_number ? `${r.installment_number}ª` : "Única"}
